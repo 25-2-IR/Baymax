@@ -8,6 +8,7 @@ from launch.actions import (
     OpaqueFunction,
     SetEnvironmentVariable,
     Shutdown,
+    TimerAction,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -284,6 +285,22 @@ def _launch_setup(context, *args, **kwargs):
                 'user_credential': user_credential,
             }],
         ),
+
+        # 4. rqt_graph — node/topic 연결 시각화 (선택)
+        # 노드들이 모두 연결된 뒤에 열리도록 5초 딜레이
+        *(
+            [TimerAction(
+                period=5.0,
+                actions=[Node(
+                    package='rqt_graph',
+                    executable='rqt_graph',
+                    name='rqt_graph',
+                    output='screen',
+                )],
+            )]
+            if _as_bool(LaunchConfiguration('show_rqt_graph').perform(context))
+            else []
+        ),
     ]
 
 
@@ -308,9 +325,16 @@ def generate_launch_description():
         description='Show startup settings GUI before launching simulation',
     )
 
+    show_rqt_graph_arg = DeclareLaunchArgument(
+        'show_rqt_graph',
+        default_value='false',
+        description='Launch rqt_graph alongside the simulation',
+    )
+
     return LaunchDescription([
         credential_arg,
         yolo_model_arg,
         show_config_gui_arg,
+        show_rqt_graph_arg,
         OpaqueFunction(function=_launch_setup),
     ])

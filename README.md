@@ -58,12 +58,29 @@ IL/
 
 ---
 
+## 의존성 설치
+
+rosdep으로 ROS 패키지 의존성 설치:
+
+```bash
+cd ~/IL
+rosdep install --from-paths src --ignore-src -r -y
+```
+
+pip 의존성 설치 (YOLOv8):
+
+```bash
+pip install -r ~/IL/autonomous_parking/requirements.txt
+```
+
+---
+
 ## 빌드 및 실행
 
 빌드 후 `install/setup.bash`를 소싱하는 흐름을 기준으로 합니다.
 
 ```bash
-cd ~/ros2_ws
+cd ~/IL
 colcon build --symlink-install --packages-select autonomous_parking
 source install/setup.bash
 ```
@@ -107,6 +124,16 @@ ros2 launch autonomous_parking world_only.launch.py
 | `user_credential` | `general` | `general` 또는 `handicapped` |
 | `yolo_model` | `""` | YOLOv8 `.pt` 경로. 비어 있으면 `models/best.pt` 자동 탐지, 없으면 YAML 메타데이터 사용 |
 | `show_config_gui` | `true` | 실행 전 설정 GUI 표시 여부 |
+| `show_rqt_graph` | `false` | 시뮬과 함께 rqt_graph 자동 실행 여부 |
+
+Gazebo + 노드 3개 + rqt_graph 전체를 한 번에 실행:
+
+```bash
+ros2 launch autonomous_parking parking_sim.launch.py \
+  show_config_gui:=false \
+  show_rqt_graph:=true \
+  user_credential:=general
+```
 
 ---
 
@@ -198,7 +225,7 @@ INIT → ENTER_LOT → OBS_DRIVE → OBS_WAIT
 실행 중인 노드와 토픽 연결 관계는 `rqt_graph`로 확인할 수 있습니다.
 
 ```bash
-source ~/ros2_ws/install/setup.bash
+source ~/IL/install/setup.bash
 ros2 run rqt_graph rqt_graph
 ```
 
@@ -268,7 +295,7 @@ python3 tools/save_ros_images_multi.py
 ## 자주 쓰는 명령
 
 ```bash
-cd ~/ros2_ws
+cd ~/IL
 colcon build --symlink-install --packages-select autonomous_parking
 source install/setup.bash
 ros2 launch autonomous_parking parking_sim.launch.py user_credential:=general

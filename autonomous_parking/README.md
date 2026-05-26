@@ -16,7 +16,7 @@ ROS 2 Humble `ament_python` 기반 자율 주차 패키지입니다. 루트 [REA
 ## 실행
 
 ```bash
-cd ~/ros2_ws
+cd ~/IL
 colcon build --symlink-install --packages-select autonomous_parking
 source install/setup.bash
 ros2 launch autonomous_parking parking_sim.launch.py
@@ -37,6 +37,17 @@ ros2 launch autonomous_parking parking_sim.launch.py \
   show_config_gui:=false \
   user_credential:=handicapped
 ```
+
+Gazebo + 노드 3개 + rqt_graph를 한 번에 실행 (`show_rqt_graph:=true`):
+
+```bash
+ros2 launch autonomous_parking parking_sim.launch.py \
+  show_config_gui:=false \
+  show_rqt_graph:=true \
+  user_credential:=general
+```
+
+rqt_graph는 노드가 모두 연결된 뒤 5초 후 자동으로 열립니다. 창 좌상단 ↺ 버튼으로 언제든 새로고침할 수 있습니다.
 
 월드만 확인할 때:
 
