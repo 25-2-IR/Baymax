@@ -11,11 +11,10 @@ __pycache__/
 
 # YOLO / ML
 *.pt
-!autonomous_parking/models/
 !autonomous_parking/models/best.pt
 
 *.onnx
-runs
+runs/
 datasets/
 *.cache
 

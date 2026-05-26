@@ -83,11 +83,6 @@ class MultiCameraSaver(Node):
             else:
                 self.get_logger().error(f'[{name}] failed to write: {filename}')
 
-    def all_ready(self):
-        with self.lock:
-            return all(cam['latest_frame'] is not None for cam in self.cameras.values())
-
-
 def main():
     rclpy.init()
     node = MultiCameraSaver()

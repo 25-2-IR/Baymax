@@ -67,11 +67,11 @@ class VisionNode(Node):
         self.get_logger().info(f'use_lidar_occupancy: {self.use_lidar_occupancy}')
 
         if not YOLO_OK:
-            self.get_logger().warn(f'ultralytics import 실패: {YOLO_IMPORT_ERROR}')
+            self.get_logger().warning(f'ultralytics import 실패: {YOLO_IMPORT_ERROR}')
         elif not model_path:
-            self.get_logger().warn('yolo_model 파라미터가 비어 있음')
+            self.get_logger().warning('yolo_model 파라미터가 비어 있음')
         elif not os.path.isfile(model_path):
-            self.get_logger().warn(f'모델 파일이 존재하지 않음: {model_path}')
+            self.get_logger().warning(f'모델 파일이 존재하지 않음: {model_path}')
         else:
             try:
                 self.model = YOLO(model_path)
@@ -203,6 +203,7 @@ class VisionNode(Node):
 
     def _check_occupancy_lidar(self):
         if not self.odom_ok or self.ranges is None:
+            self.get_logger().warning('LiDAR 점유 확인 불가 — odometry 또는 scan 미수신')
             return
 
         for sid, slot in self.slots.items():

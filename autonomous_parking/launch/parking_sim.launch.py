@@ -206,6 +206,11 @@ def _launch_setup(context, *args, **kwargs):
     yolo_model = LaunchConfiguration('yolo_model').perform(context)
     show_config_gui = LaunchConfiguration('show_config_gui').perform(context)
 
+    if not yolo_model:
+        candidate = os.path.join(pkg_dir, 'models', 'best.pt')
+        if os.path.isfile(candidate):
+            yolo_model = candidate
+
     if _as_bool(show_config_gui):
         config = _show_config_gui(user_credential, yolo_model)
         if config['cancelled']:
