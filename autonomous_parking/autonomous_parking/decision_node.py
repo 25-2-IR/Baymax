@@ -22,7 +22,6 @@
 """
 
 import json
-import math
 
 import rclpy
 from rclpy.node import Node

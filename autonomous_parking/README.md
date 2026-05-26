@@ -16,13 +16,13 @@ ROS 2 Humble `ament_python` 기반 자율 주차 패키지입니다. 루트 [REA
 ## 실행
 
 ```bash
-cd ~/IL
-colcon build --symlink-install
+cd ~/ros2_ws
+colcon build --symlink-install --packages-select autonomous_parking
 source install/setup.bash
 ros2 launch autonomous_parking parking_sim.launch.py
 ```
 
-기본 실행에서는 시작 전에 설정 GUI가 열립니다. GUI에서 일반 슬롯 주차와 장애인 전용 슬롯 우선 배정 중 하나를 고를 수 있고, YOLOv8 `.pt` 모델 경로도 직접 입력하거나 파일 선택으로 지정할 수 있습니다. 모델 경로를 비워두면 `slot_metadata.yaml`의 메타데이터를 사용합니다.
+기본 실행에서는 시작 전에 설정 GUI가 열립니다. GUI에서 일반 슬롯 주차와 장애인 전용 슬롯 우선 배정 중 하나를 고를 수 있고, YOLOv8 `.pt` 모델 경로도 직접 입력하거나 파일 선택으로 지정할 수 있습니다. 모델 경로를 비워두면 패키지 내 `models/best.pt`를 자동 탐지하고, 없으면 `slot_metadata.yaml`의 메타데이터를 사용합니다.
 
 터미널에서 바로 조건을 넘기고 싶으면 GUI를 끄고 실행합니다.
 
