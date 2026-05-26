@@ -212,7 +212,10 @@ class VisionNode(Node):
             d_to_center = math.hypot(dx, dy)
 
             angle_world = math.atan2(dy, dx)
-            angle_robot = angle_world - self.robot_yaw
+            angle_robot = math.atan2(
+                math.sin(angle_world - self.robot_yaw),
+                math.cos(angle_world - self.robot_yaw),
+            )
             lidar_d = self._lidar_range(angle_robot)
 
             occupied = lidar_d < (d_to_center - OCCUPANCY_MARGIN)

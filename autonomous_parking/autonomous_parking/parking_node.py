@@ -79,9 +79,13 @@ class ParkingNode(Node):
     STOPPER_ZONE_MARGIN = 0.08 # 접촉 지점 근처에서만 LiDAR 완료 판정 허용 (m)
 
     OBS_WAIT_TIMEOUT = 10.0   # slot 선택 대기 timeout (초)
+    LANE_CENTER_Y    = 0.0    # y=0 차선 중심
 
     def __init__(self):
         super().__init__('parking_node')
+
+        self.declare_parameter('user_credential', 'general')
+        self.user_credential = self.get_parameter('user_credential').value.lower()
 
         pkg = get_package_share_directory('autonomous_parking')
         with open(os.path.join(pkg, 'config', 'slot_metadata.yaml')) as f:
@@ -105,6 +109,8 @@ class ParkingNode(Node):
         self.obs_wait_start = None
         self.received_target = False
         self._last_cmd = (0.0, 0.0, 0.0)
+        self._stuck_last_pos = (self.x, self.y)
+        self._stuck_since = self.get_clock().now()
 
         # Publisher
         self.cmd_pub = self.create_publisher(Twist, '/ego/cmd_vel', 10)
@@ -124,7 +130,7 @@ class ParkingNode(Node):
         else:
             self._spawn_client  = None
             self._delete_client = None
-            self.get_logger().warn('gazebo_msgs 없음 — slot highlight 비활성화')
+            self.get_logger().warning('gazebo_msgs 없음 — slot highlight 비활성화')
 
         self.create_timer(0.05, self._tick)
         self.create_timer(0.5, self._log_status)   # 2 Hz 상태 로그
@@ -231,7 +237,7 @@ class ParkingNode(Node):
     def _sides_clear(self):
         """후진 주차 중 양 측면에 SIDE_STOP_DIST 이하 장애물이 없으면 True.
 
-        차가 남향(-π/2)일 때 slot 좌우는 동/서 방향(로봇 frame ±90°).
+        Row A(남향)·Row B(북향) 모두 slot 좌우는 로봇 frame ±90° 방향.
         실제 측면 방향 감지를 위해 ±80-100° 범위를 사용한다.
         """
         for deg in range(80, 101, 5):
@@ -359,7 +365,7 @@ class ParkingNode(Node):
                 f" ({sx:.1f},{sy:.1f}) dist={dist:.2f}m"
             )
 
-        self.get_logger().info(
+        self.get_logger().debug(
             f"[{self.state}] "
             f"pos=({self.x:.2f},{self.y:.2f}) yaw={math.degrees(self.yaw):.1f}deg "
             f"cmd=lin:{lin:.2f} lat:{lat:.2f} ang:{ang:.2f} "
@@ -451,7 +457,7 @@ class ParkingNode(Node):
 
             elapsed = (self.get_clock().now() - self.obs_wait_start).nanoseconds / 1e9
             if elapsed > self.OBS_WAIT_TIMEOUT:
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f'{OBS_POINTS[self.obs_idx]["id"]} timeout — 다음 관측 포인트로 이동'
                 )
                 self.obs_idx += 1
@@ -467,7 +473,7 @@ class ParkingNode(Node):
         elif self.state == 'LANE_DRIVE':
             sx = self.target_slot['center_x']
             dx = sx - self.x
-            dy = 0.0 - self.y
+            dy = self.LANE_CENTER_Y - self.y
             dist = math.hypot(dx, dy)
 
             if dist < 0.15:
@@ -541,7 +547,7 @@ class ParkingNode(Node):
                 self._stuck_since = self.get_clock().now()
             else:
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"X_ALIGN 오차 큼 — x_err={x_err:.3f}m, LANE_DRIVE 재시도"
                 )
                 self.state = 'LANE_DRIVE'
@@ -589,7 +595,7 @@ class ParkingNode(Node):
                 return
             elif contact_y_ok and not in_roi:
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"방지턱 접촉 y에 도달했으나 ROI 밖 — pos=({self.x:.2f},{self.y:.2f}) "
                     f"x_err={self.x - sx:.3f}m — 정지"
                 )
@@ -600,7 +606,7 @@ class ParkingNode(Node):
             # 비상 후방 장애물 감지 (방지턱이 아닌 예상치 못한 장애물)
             if self._rear_emergency():
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"비상: 후방 장애물 {rear_dist:.2f}m — 정지"
                 )
                 self.state = 'DONE'
@@ -609,7 +615,7 @@ class ParkingNode(Node):
             # 측면 충돌 방지 (인접 주차 차량)
             if side_enabled and not sides_now:
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"측면 장애물 — L={left_dist:.2f}m R={right_dist:.2f}m — slot 포기"
                 )
                 self.slots[self.target_slot['id']]['occupied'] = True
@@ -650,11 +656,18 @@ class ParkingNode(Node):
 
     def _replan(self):
         """측면 충돌 포기 후 로컬 YAML 기반으로 대체 slot 선택."""
-        candidates = [
-            s for s in self.slots.values()
-            if not s['occupied'] and s['type'] == 'general'
-        ]
-        candidates.sort(key=lambda s: abs(s['center_x'] + 10.5))
+        empty = [s for s in self.slots.values() if not s['occupied']]
+
+        if self.user_credential == 'handicapped':
+            candidates = empty
+            candidates.sort(key=lambda s: (
+                0 if s['type'] == 'handicapped' else 1,
+                abs(s['center_x'] - self.LANE_CENTER_Y),
+            ))
+        else:
+            candidates = [s for s in empty if s['type'] == 'general']
+            candidates.sort(key=lambda s: abs(s['center_x'] + 10.5))
+
         if candidates:
             self._set_target(candidates[0])
             self.state = 'LANE_DRIVE'

@@ -279,7 +279,10 @@ def _launch_setup(context, *args, **kwargs):
             executable='parking_node',
             name='parking_node',
             output='screen',
-            parameters=[{'use_sim_time': True}],
+            parameters=[{
+                'use_sim_time': True,
+                'user_credential': user_credential,
+            }],
         ),
     ]
 

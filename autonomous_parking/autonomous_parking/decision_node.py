@@ -43,6 +43,7 @@ class DecisionNode(Node):
         self.published = False    # 관측 사이클당 한 번만 publish
 
         self.create_subscription(String, '/parking/slot_states', self._states_cb, 10)
+        self.create_subscription(Bool, '/parking/obs_trigger', self._obs_trigger_cb, 10)
 
         self.pub_target = self.create_publisher(String, '/parking/target_slot', 10)
         self.pub_no_slot = self.create_publisher(Bool, '/parking/no_slot', 10)
@@ -50,6 +51,11 @@ class DecisionNode(Node):
         self.get_logger().info('Decision node 준비 — slot states 대기 중')
 
     # ── 콜백 함수 ─────────────────────────────────────────────────────────
+
+    def _obs_trigger_cb(self, msg):
+        if msg.data:
+            self.published = False
+            self.get_logger().debug('obs_trigger 수신 — slot 선택 초기화')
 
     def _states_cb(self, msg):
         if self.published:
@@ -81,7 +87,7 @@ class DecisionNode(Node):
         # 장애인 사용자: 모든 빈 슬롯 허용
 
         if not candidates:
-            self.get_logger().warn(
+            self.get_logger().warning(
                 f'자격 "{self.credential}"에 해당하는 유효한 슬롯 없음'
             )
             msg = Bool()
