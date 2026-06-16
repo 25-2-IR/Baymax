@@ -26,8 +26,11 @@ import yaml
 
 import rclpy
 from rclpy.node import Node
-from geometry_msgs.msg import Twist, Pose
+from rclpy.action import ActionClient
+from action_msgs.msg import GoalStatus
+from geometry_msgs.msg import Twist, Pose, PoseStamped
 from nav_msgs.msg import Odometry
+from nav2_msgs.action import NavigateToPose
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, String
 from ament_index_python.packages import get_package_share_directory
@@ -75,7 +78,7 @@ class ParkingNode(Node):
     STOPPER_LIDAR_DIST = 2.12  # 방지턱 근접 판정 거리 (m)
     REAR_EMRG_DIST     = 0.3   # 비상 후방 감지 거리 (m)
     SIDE_STOP_DIST     = 0.3   # 측면 비상 장애물 감지 거리 (m)
-    X_ALIGN_TOL        = 0.25  # LANE_DRIVE 이후 허용 x 정렬 오차 (m)
+    X_ALIGN_TOL        = 0.60  # LANE_DRIVE 이후 허용 x 정렬 오차 (m)
     STOPPER_ZONE_MARGIN = 0.08 # 접촉 지점 근처에서만 LiDAR 완료 판정 허용 (m)
 
     OBS_WAIT_TIMEOUT = 10.0   # slot 선택 대기 timeout (초)
@@ -105,6 +108,14 @@ class ParkingNode(Node):
         self.obs_wait_start = None
         self.received_target = False
         self._last_cmd = (0.0, 0.0, 0.0)
+        self._lane_drive_early_exit = False  # 조기 완료 플래그
+
+        # Nav2 ActionClient
+        self._nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self._nav_goal_sent = False
+        self._nav_goal_handle = None
+        self._nav_goal_done = False
+        self._nav_goal_succeeded = False
 
         # Publisher
         self.cmd_pub = self.create_publisher(Twist, '/ego/cmd_vel', 10)
@@ -125,6 +136,9 @@ class ParkingNode(Node):
             self._spawn_client  = None
             self._delete_client = None
             self.get_logger().warn('gazebo_msgs 없음 — slot highlight 비활성화')
+
+        self._stuck_last_pos = (self.x, self.y)
+        self._stuck_since = self.get_clock().now()
 
         self.create_timer(0.05, self._tick)
         self.create_timer(0.5, self._log_status)   # 2 Hz 상태 로그
@@ -166,8 +180,61 @@ class ParkingNode(Node):
     def _no_slot_cb(self, msg):
         if msg.data:
             self.get_logger().error('유효한 slot 없음 — DONE으로 전환')
+            self._cancel_nav_goal()
             self._pub(0.0, 0.0)
             self.state = 'DONE'
+
+    # ── Nav2 ─────────────────────────────────────────────────────────────
+
+    def _send_nav_goal(self, x, y):
+        if not self._nav_client.wait_for_server(timeout_sec=0.0):
+            self.get_logger().warn('navigate_to_pose server not ready — will retry')
+            return
+        goal = NavigateToPose.Goal()
+        goal.pose = PoseStamped()
+        goal.pose.header.frame_id = 'odom'
+        goal.pose.header.stamp = self.get_clock().now().to_msg()
+        goal.pose.pose.position.x = float(x)
+        goal.pose.pose.position.y = float(y)
+        goal.pose.pose.orientation.w = 1.0
+        self._nav_goal_sent = True
+        self._nav_goal_done = False
+        self._nav_goal_succeeded = False
+        self._nav_goal_handle = None
+        f = self._nav_client.send_goal_async(goal)
+        f.add_done_callback(self._nav_goal_response_cb)
+        self.get_logger().info(f'Nav2 goal → ({x:.2f}, {y:.2f}) [odom]')
+
+    def _nav_goal_response_cb(self, future):
+        goal_handle = future.result()
+        if not goal_handle.accepted:
+            self.get_logger().warn('Nav2 goal rejected')
+            self._nav_goal_done = True
+            self._nav_goal_succeeded = False
+            return
+        self._nav_goal_handle = goal_handle
+        result_future = goal_handle.get_result_async()
+        result_future.add_done_callback(self._nav_result_cb)
+
+    def _nav_result_cb(self, future):
+        result = future.result()
+        self._nav_goal_done = True
+        self._nav_goal_succeeded = (result.status == GoalStatus.STATUS_SUCCEEDED)
+        self.get_logger().info(
+            f'Nav2 result: {"SUCCESS" if self._nav_goal_succeeded else "FAILED"}'
+            f' (status={result.status})'
+        )
+
+    def _cancel_nav_goal(self):
+        if self._nav_goal_handle is not None:
+            self._nav_goal_handle.cancel_goal_async()
+        self._reset_nav_state()
+
+    def _reset_nav_state(self):
+        self._nav_goal_sent = False
+        self._nav_goal_handle = None
+        self._nav_goal_done = False
+        self._nav_goal_succeeded = False
 
     # ── 헬퍼 ──────────────────────────────────────────────────────────────
 
@@ -310,24 +377,6 @@ class ParkingNode(Node):
         self._delete_client.call_async(req)
         self._highlight_name = None
 
-    def _goto(self, tx, ty, tol=0.35, speed=None):
-        """목표 지점(tx, ty)으로 이동. 도달하면 (0, 0, True) 반환."""
-        if speed is None:
-            speed = self.LANE_SPEED
-        dx, dy = tx - self.x, ty - self.y
-        dist = math.hypot(dx, dy)
-        if dist < tol:
-            return 0.0, 0.0, True
-        target_yaw = math.atan2(dy, dx)
-        err = angle_diff(target_yaw, self.yaw)
-        lin = min(speed, 1.5 * dist)
-        ang = max(-1.5, min(1.5, 2.0 * err))
-        if abs(err) > 0.5:
-            lin *= 0.15
-        elif abs(err) > 0.2:
-            lin *= 0.5
-        return lin, ang, False
-
     def _pub(self, lin, ang, lat=0.0):
         t = Twist()
         t.linear.x = float(lin)
@@ -378,8 +427,9 @@ class ParkingNode(Node):
         if not self.odom_ok:
             return
 
-        # 멈춤 감지: 4초 이상 0.05m 미만 이동 시 DONE 전환
-        if self.state not in ('INIT', 'OBS_WAIT', 'DONE'):
+        # 멈춤 감지: Nav2 제어 상태 및 대기 상태는 제외
+        if self.state not in ('INIT', 'OBS_WAIT', 'DONE',
+                              'ENTER_LOT', 'OBS_DRIVE', 'LANE_DRIVE'):
             if math.hypot(self.x - self._stuck_last_pos[0],
                         self.y - self._stuck_last_pos[1]) > 0.05:
                 self._stuck_last_pos = (self.x, self.y)
@@ -409,34 +459,43 @@ class ParkingNode(Node):
 
         # ── ENTER_LOT ─────────────────────────────────────────────────────
         elif self.state == 'ENTER_LOT':
-            lin, ang, done = self._goto(-10.5, 0.0)
-            if done:
-                self.get_logger().info(
-                    f'ENTER_LOT 완료 — pos=({self.x:.2f},{self.y:.2f})'
-                )
-                self._pub(0.0, 0.0)
-                self.obs_idx = 0
-                self.state = 'OBS_DRIVE'
-            else:
-                self._pub(lin, ang)
+            if not self._nav_goal_sent:
+                self._send_nav_goal(-10.5, 0.0)
+            elif self._nav_goal_done:
+                if self._nav_goal_succeeded:
+                    self.get_logger().info(
+                        f'ENTER_LOT 완료 — pos=({self.x:.2f},{self.y:.2f})'
+                    )
+                    self._reset_nav_state()
+                    self.obs_idx = 0
+                    self.state = 'OBS_DRIVE'
+                else:
+                    self.get_logger().warn('ENTER_LOT Nav2 실패 — 재시도')
+                    self._reset_nav_state()
 
         # ── OBS_DRIVE ─────────────────────────────────────────────────────
         # 양쪽 카메라가 슬롯 열을 커버하므로 관측 yaw 회전 없이 바로 스캔한다.
         elif self.state == 'OBS_DRIVE':
             obs = OBS_POINTS[self.obs_idx]
-            lin, ang, done = self._goto(obs['x'], obs['y'], tol=0.6)
-            if done:
-                self._pub(0.0, 0.0)
-                self.get_logger().info(
-                    f"OBS_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                    "— vision scan trigger"
-                )
-                self._fire_obs_trigger()
-                self.obs_wait_start = self.get_clock().now()
-                self.received_target = False
-                self.state = 'OBS_WAIT'
-            else:
-                self._pub(lin, ang)
+            if not self._nav_goal_sent:
+                self._send_nav_goal(obs['x'], obs['y'])
+            elif self._nav_goal_done:
+                if self._nav_goal_succeeded:
+                    self._reset_nav_state()
+                    self._pub(0.0, 0.0)
+                    self.get_logger().info(
+                        f"OBS_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
+                        "— vision scan trigger"
+                    )
+                    self._fire_obs_trigger()
+                    self.obs_wait_start = self.get_clock().now()
+                    self.received_target = False
+                    self.state = 'OBS_WAIT'
+                else:
+                    self.get_logger().warn(
+                        f'OBS {obs["id"]} Nav2 실패 — 재시도'
+                    )
+                    self._reset_nav_state()
 
         # ── OBS_WAIT ──────────────────────────────────────────────────────
         # decision_node의 slot 선택 결과 대기.
@@ -462,42 +521,39 @@ class ParkingNode(Node):
                     self.state = 'OBS_DRIVE'
 
         # ── LANE_DRIVE ────────────────────────────────────────────────────
-        # 2단계: (A) 목표 방향으로 제자리 회전, (B) 조향 보정하며 주행.
-        # _goto 단독 사용 시 시작 yaw가 90° 이상 어긋나면 나선형 궤적 발생.
+        # Nav2로 slot x 위치(y=0 레인)까지 이동.
         elif self.state == 'LANE_DRIVE':
             sx = self.target_slot['center_x']
-            dx = sx - self.x
-            dy = 0.0 - self.y
-            dist = math.hypot(dx, dy)
-
-            if dist < 0.15:
+            # Nav2 완료 전이라도 이미 충분히 가까우면 바로 TURN으로 전환
+            if abs(self.x - sx) < self.X_ALIGN_TOL and abs(self.y) < 0.6:
+                self._cancel_nav_goal()
+                self._reset_nav_state()
                 self._pub(0.0, 0.0)
                 self.get_logger().info(
-                    f"LANE_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                    f"target_x={sx:.2f} x_err={dx:.3f}m"
+                    f"LANE_DRIVE 조기 완료 — pos=({self.x:.2f},{self.y:.2f}) "
+                    f"x_err={self.x - sx:.3f}m → TURN_TO_SLOT"
                 )
+                self._lane_drive_early_exit = True  # X_ALIGN 건너뜀 플래그
                 self.state = 'TURN_TO_SLOT'
                 self._stuck_last_pos = (self.x, self.y)
                 self._stuck_since = self.get_clock().now()
                 return
-
-            target_bearing = math.atan2(dy, dx)
-            yaw_err = angle_diff(target_bearing, self.yaw)
-
-            # 단계 A: 목표 방향과의 오차가 클 때 제자리 회전
-            if abs(yaw_err) > 0.15:
-                ang = max(-1.2, min(1.2, 2.0 * yaw_err))
-                self._pub(0.0, ang)
-                self.get_logger().debug(
-                    f"LANE_YAW: bearing={math.degrees(target_bearing):.1f}deg "
-                    f"err={math.degrees(yaw_err):.1f}deg"
-                )
-                return
-
-            # 단계 B: 조향 보정을 적용하며 주행
-            lin = min(self.LANE_SPEED, 1.5 * dist)
-            ang = max(-0.8, min(0.8, 2.0 * yaw_err))
-            self._pub(lin, ang)
+            if not self._nav_goal_sent:
+                self._send_nav_goal(sx, 0.0)
+            elif self._nav_goal_done:
+                if self._nav_goal_succeeded:
+                    self._reset_nav_state()
+                    self._pub(0.0, 0.0)
+                    self.get_logger().info(
+                        f"LANE_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
+                        f"target_x={sx:.2f}"
+                    )
+                    self.state = 'TURN_TO_SLOT'
+                    self._stuck_last_pos = (self.x, self.y)
+                    self._stuck_since = self.get_clock().now()
+                else:
+                    self.get_logger().warn('LANE_DRIVE Nav2 실패 — 재시도')
+                    self._reset_nav_state()
 
         # ── TURN_TO_SLOT ──────────────────────────────────────────────────
         elif self.state == 'TURN_TO_SLOT':
@@ -530,7 +586,9 @@ class ParkingNode(Node):
                 self._pub(0.0, ang)
                 return
 
-            if abs(x_err) < self.X_ALIGN_TOL:
+            # 조기 완료 경로이거나 x_err이 허용 범위면 바로 후진 주차
+            if self._lane_drive_early_exit or abs(x_err) < self.X_ALIGN_TOL:
+                self._lane_drive_early_exit = False
                 self._pub(0.0, 0.0)
                 self.get_logger().info(
                     f"X_ALIGN 완료 — x_err={x_err:.3f}m "
@@ -650,6 +708,7 @@ class ParkingNode(Node):
 
     def _replan(self):
         """측면 충돌 포기 후 로컬 YAML 기반으로 대체 slot 선택."""
+        self._cancel_nav_goal()
         candidates = [
             s for s in self.slots.values()
             if not s['occupied'] and s['type'] == 'general'

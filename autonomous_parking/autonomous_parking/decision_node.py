@@ -43,6 +43,7 @@ class DecisionNode(Node):
         self.published = False    # 관측 사이클당 한 번만 publish
 
         self.create_subscription(String, '/parking/slot_states', self._states_cb, 10)
+        self.create_subscription(Bool, '/parking/obs_trigger', self._obs_trigger_cb, 10)
 
         self.pub_target = self.create_publisher(String, '/parking/target_slot', 10)
         self.pub_no_slot = self.create_publisher(Bool, '/parking/no_slot', 10)
@@ -50,6 +51,11 @@ class DecisionNode(Node):
         self.get_logger().info('Decision node 준비 — slot states 대기 중')
 
     # ── 콜백 함수 ─────────────────────────────────────────────────────────
+
+    def _obs_trigger_cb(self, msg):
+        if msg.data:
+            self.published = False
+            self.get_logger().info('관측 트리거 — 슬롯 재선택 준비')
 
     def _states_cb(self, msg):
         if self.published:

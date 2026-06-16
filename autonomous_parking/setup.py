@@ -87,6 +87,7 @@ setup(
             'parking_node = autonomous_parking.parking_node:main',
             'vision_node = autonomous_parking.vision_node:main',
             'decision_node = autonomous_parking.decision_node:main',
+            'cmd_vel_relay = autonomous_parking.cmd_vel_relay:main',
         ],
     },
 )

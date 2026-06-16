@@ -75,6 +75,7 @@ class VisionNode(Node):
             'right': None,
         }
         self.triggered = False
+        self._last_auto_pub = 0.0   # 자동 발행 타이머용
 
         # LiDAR / odometry 상태
         self.ranges = None
@@ -94,7 +95,7 @@ class VisionNode(Node):
         self.create_subscription(Bool, '/parking/obs_trigger', self._trigger_cb, 10)
 
         self.pub = self.create_publisher(String, '/parking/slot_states', 10)
-        self.create_timer(0.1, self._tick)
+        self.create_timer(0.02, self._tick)
 
         self.get_logger().info('Vision node 시작')
 
@@ -126,12 +127,23 @@ class VisionNode(Node):
     # ── 메인 tick ──────────────────────────────────────────────────────────
 
     def _tick(self):
-        if not self.triggered:
+        now = self.get_clock().now().nanoseconds / 1e9
+        triggered = self.triggered
+        if triggered:
+            self.triggered = False
+
+        # YAML 모드: 1초마다 자동 발행 (트리거 없이도 실시간 제공)
+        auto_pub = (self.model is None and now - self._last_auto_pub >= 1.0)
+
+        if not triggered and not auto_pub:
             return
-        self.triggered = False
+
+        if auto_pub:
+            self._last_auto_pub = now
 
         available = [k for k, v in self.images.items() if v is not None]
-        self.get_logger().info(f'Vision trigger — 사용 가능 camera: {available}')
+        if triggered:
+            self.get_logger().info(f'Vision trigger — 사용 가능 camera: {available}')
 
         if self.model is None:
             self._publish(self.slots)
@@ -215,24 +227,12 @@ class VisionNode(Node):
                     cy = float((box.xyxy[0][1] + box.xyxy[0][3]) / 2)
                     conf = float(box.conf[0])
 
-                    best_id = self._match_isa_to_slot(cx, cy)
-                    if best_id:
-                        self.slots[best_id]['type'] = 'handicapped'
-                        self.get_logger().info(
-                            f"YOLO ISA mark 감지: slot {best_id} → handicapped "
-                            f"(conf={conf:.2f}, camera={key})"
-                        )
+                    self.get_logger().info(
+                        f"YOLO ISA mark 감지 (conf={conf:.2f}, camera={key}, "
+                        f"cx={cx:.0f}, cy={cy:.0f}) — slot 매핑 미지원"
+                    )
 
         self._publish(self.slots)
-
-    def _match_isa_to_slot(self, cx, cy):
-        """ISA mark bounding box 중심에 가장 가까운 slot ID 반환.
-
-        완전한 구현은 camera intrinsic matrix K와 robot pose를 이용해
-        slot 월드 좌표를 image 좌표로 투영해야 한다.
-        현재는 robot pose 통합이 없으므로 None 반환 → YAML 유형 유지.
-        """
-        return None
 
     # ── Publish ────────────────────────────────────────────────────────────
 

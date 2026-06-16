@@ -218,6 +218,8 @@ def _launch_setup(context, *args, **kwargs):
 
     yolo_msg = yolo_model if yolo_model else 'YAML metadata fallback'
 
+    nav2_params = os.path.join(pkg_dir, 'config', 'nav2_params.yaml')
+
     return [
         LogInfo(
             msg=(
@@ -244,6 +246,71 @@ def _launch_setup(context, *args, **kwargs):
             launch_arguments={'world': world_file}.items(),
         ),
 
+        # ── Nav2 stack ────────────────────────────────────────────────────
+        # controller → /cmd_vel → cmd_vel_relay → /ego/cmd_vel
+        Node(
+            package='nav2_controller',
+            executable='controller_server',
+            name='controller_server',
+            output='screen',
+            parameters=[nav2_params],
+        ),
+        Node(
+            package='nav2_planner',
+            executable='planner_server',
+            name='planner_server',
+            output='screen',
+            parameters=[nav2_params],
+        ),
+        Node(
+            package='nav2_behaviors',
+            executable='behavior_server',
+            name='behavior_server',
+            output='screen',
+            parameters=[nav2_params],
+        ),
+        Node(
+            package='nav2_bt_navigator',
+            executable='bt_navigator',
+            name='bt_navigator',
+            output='screen',
+            parameters=[nav2_params],
+        ),
+        Node(
+            package='nav2_lifecycle_manager',
+            executable='lifecycle_manager',
+            name='lifecycle_manager_nav',
+            output='screen',
+            parameters=[{
+                'use_sim_time': True,
+                'autostart': True,
+                'node_names': [
+                    'controller_server',
+                    'planner_server',
+                    'behavior_server',
+                    'bt_navigator',
+                ],
+            }],
+        ),
+
+        # lidar_link TF: planar_move는 odom→chassis만 발행, chassis→lidar_link는 별도 필요
+        Node(
+            package='tf2_ros',
+            executable='static_transform_publisher',
+            name='lidar_link_tf',
+            arguments=['0', '0', '1.5', '0', '0', '0', 'chassis', 'lidar_link'],
+        ),
+
+        # cmd_vel_relay: Nav2 /cmd_vel → /ego/cmd_vel
+        Node(
+            package='autonomous_parking',
+            executable='cmd_vel_relay',
+            name='cmd_vel_relay',
+            output='screen',
+            parameters=[{'use_sim_time': True}],
+        ),
+
+        # ── Parking stack ─────────────────────────────────────────────────
         # 1. Vision node — camera + YOLO (falls back to YAML if no model)
         Node(
             package='autonomous_parking',
@@ -268,7 +335,7 @@ def _launch_setup(context, *args, **kwargs):
             }],
         ),
 
-        # 3. Parking controller — observation points + parking execution
+        # 3. Parking controller — Nav2 goal + direct control for parking
         Node(
             package='autonomous_parking',
             executable='parking_node',
