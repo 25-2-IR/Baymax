@@ -1,0 +1,441 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <world name="compact_parking_lot">
+
+    <!-- Physics -->
+    <physics type="ode">
+      <real_time_update_rate>1000.0</real_time_update_rate>
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1</real_time_factor>
+    </physics>
+
+    <!-- Lighting -->
+    <include>
+      <uri>model://sun</uri>
+    </include>
+
+    <!-- Ground Plane -->
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>25 20</size></plane>
+          </geometry>
+        </collision>
+        <visual name="visual">
+          <geometry>
+            <plane><normal>0 0 1</normal><size>25 20</size></plane>
+          </geometry>
+          <material>
+            <ambient>0.25 0.25 0.25 1</ambient>
+            <diffuse>0.35 0.35 0.35 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- Camera pose (top-down view) -->
+    <gui fullscreen="0">
+      <camera name="user_camera">
+        <pose>0 0 22 0 1.5707 0</pose>
+        <view_controller>orbit</view_controller>
+      </camera>
+    </gui>
+
+    <!-- ============================================ -->
+    <!--  COMPACT PARKING LOT (6 slots × 2 rows)     -->
+    <!--  Slot width: 3.0m, Depth: 4.5m              -->
+    <!--  X range: -9.0 ~ +9.0 (18m total)           -->
+    <!--  West wall entrance at x=-10.0              -->
+    <!-- ============================================ -->
+
+    <!-- North wall -->
+    <model name="wall_north">
+      <static>true</static>
+      <pose>0 9.5 0.5 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>22 0.2 1.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>22 0.2 1.0</size></box></geometry>
+          <material><ambient>0.6 0.6 0.6 1</ambient><diffuse>0.7 0.7 0.7 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- South wall -->
+    <model name="wall_south">
+      <static>true</static>
+      <pose>0 -9.5 0.5 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>22 0.2 1.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>22 0.2 1.0</size></box></geometry>
+          <material><ambient>0.6 0.6 0.6 1</ambient><diffuse>0.7 0.7 0.7 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- East wall -->
+    <model name="wall_east">
+      <static>true</static>
+      <pose>10.0 0 0.5 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>0.2 19.0 1.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.2 19.0 1.0</size></box></geometry>
+          <material><ambient>0.6 0.6 0.6 1</ambient><diffuse>0.7 0.7 0.7 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- West wall top (above entrance gap) -->
+    <model name="wall_west_top">
+      <static>true</static>
+      <pose>-10.0 6.25 0.5 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>0.2 7.0 1.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.2 7.0 1.0</size></box></geometry>
+          <material><ambient>0.6 0.6 0.6 1</ambient><diffuse>0.7 0.7 0.7 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- West wall bottom (below entrance gap) -->
+    <model name="wall_west_bottom">
+      <static>true</static>
+      <pose>-10.0 -6.25 0.5 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><box><size>0.2 7.0 1.0</size></box></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><box><size>0.2 7.0 1.0</size></box></geometry>
+          <material><ambient>0.6 0.6 0.6 1</ambient><diffuse>0.7 0.7 0.7 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ============================================ -->
+    <!--  CONCRETE PILLARS (4 corners of lot)        -->
+    <!--  Visual distinction from standard lot       -->
+    <!-- ============================================ -->
+
+    <model name="pillar_nw">
+      <static>true</static>
+      <pose>-9.5 8.8 0.75 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.9 0.9 0.9 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="pillar_ne">
+      <static>true</static>
+      <pose>9.5 8.8 0.75 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.9 0.9 0.9 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="pillar_sw">
+      <static>true</static>
+      <pose>-9.5 -8.8 0.75 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.9 0.9 0.9 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="pillar_se">
+      <static>true</static>
+      <pose>9.5 -8.8 0.75 0 0 0</pose>
+      <link name="link">
+        <collision name="collision">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+        </collision>
+        <visual name="visual">
+          <geometry><cylinder><radius>0.25</radius><length>1.5</length></cylinder></geometry>
+          <material><ambient>0.8 0.8 0.8 1</ambient><diffuse>0.9 0.9 0.9 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ============================================ -->
+    <!--  PARKING LINES (white stripes)              -->
+    <!--  Row A (north): y=4.0~8.5                  -->
+    <!--  Row B (south): y=-4.0~-8.5                -->
+    <!--  Slot width: 3.0m                          -->
+    <!--  x boundaries: -9, -6, -3, 0, 3, 6, 9     -->
+    <!-- ============================================ -->
+
+    <!-- Row A vertical slot lines -->
+    <model name="line_a0"><static>true</static><pose>-9.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a1"><static>true</static><pose>-6.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a2"><static>true</static><pose>-3.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a3"><static>true</static><pose>0.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a4"><static>true</static><pose>3.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a5"><static>true</static><pose>6.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a6"><static>true</static><pose>9.0 6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <!-- Row A horizontal lines -->
+    <model name="line_a_back"><static>true</static><pose>0 8.5 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>18.0 0.08 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_a_front"><static>true</static><pose>0 4.0 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>18.0 0.08 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <!-- Row B vertical slot lines -->
+    <model name="line_b0"><static>true</static><pose>-9.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b1"><static>true</static><pose>-6.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b2"><static>true</static><pose>-3.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b3"><static>true</static><pose>0.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b4"><static>true</static><pose>3.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b5"><static>true</static><pose>6.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b6"><static>true</static><pose>9.0 -6.25 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>0.08 4.5 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <!-- Row B horizontal lines -->
+    <model name="line_b_back"><static>true</static><pose>0 -8.5 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>18.0 0.08 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <model name="line_b_front"><static>true</static><pose>0 -4.0 0.001 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>18.0 0.08 0.002</size></box></geometry>
+      <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material></visual></link></model>
+
+    <!-- ============================================ -->
+    <!--  HANDICAPPED SLOT MARKERS (ISA texture)     -->
+    <!-- ============================================ -->
+
+    <model name="isa_a1">
+      <static>true</static>
+      <pose>-7.5 5.5 0.008 0 0 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry><box><size>1.5 1.5 0.002</size></box></geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/isa_marker.material</uri>
+              <uri>file://media/materials/textures/</uri>
+              <name>ISAMarker/Diffuse</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="isa_a2">
+      <static>true</static>
+      <pose>-4.5 5.5 0.008 0 0 1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry><box><size>1.5 1.5 0.002</size></box></geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/isa_marker.material</uri>
+              <uri>file://media/materials/textures/</uri>
+              <name>ISAMarker/Diffuse</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="isa_b1">
+      <static>true</static>
+      <pose>-7.5 -5.5 0.008 0 0 -1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry><box><size>1.5 1.5 0.002</size></box></geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/isa_marker.material</uri>
+              <uri>file://media/materials/textures/</uri>
+              <name>ISAMarker/Diffuse</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <model name="isa_b2">
+      <static>true</static>
+      <pose>-4.5 -5.5 0.008 0 0 -1.5708</pose>
+      <link name="link">
+        <visual name="visual">
+          <geometry><box><size>1.5 1.5 0.002</size></box></geometry>
+          <material>
+            <script>
+              <uri>file://media/materials/scripts/isa_marker.material</uri>
+              <uri>file://media/materials/textures/</uri>
+              <name>ISAMarker/Diffuse</name>
+            </script>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ============================================ -->
+    <!--  BLUE HANDICAPPED SLOT FLOORS               -->
+    <!-- ============================================ -->
+
+    <model name="blue_floor_a1"><static>true</static><pose>-7.5 6.25 0.005 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>2.9 4.4 0.0008</size></box></geometry>
+      <material><ambient>0.1 0.35 0.75 1</ambient><diffuse>0.15 0.5 1.0 1</diffuse></material></visual></link></model>
+
+    <model name="blue_floor_a2"><static>true</static><pose>-4.5 6.25 0.005 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>2.9 4.4 0.0008</size></box></geometry>
+      <material><ambient>0.1 0.35 0.75 1</ambient><diffuse>0.15 0.5 1.0 1</diffuse></material></visual></link></model>
+
+    <model name="blue_floor_b1"><static>true</static><pose>-7.5 -6.25 0.005 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>2.9 4.4 0.0008</size></box></geometry>
+      <material><ambient>0.1 0.35 0.75 1</ambient><diffuse>0.15 0.5 1.0 1</diffuse></material></visual></link></model>
+
+    <model name="blue_floor_b2"><static>true</static><pose>-4.5 -6.25 0.005 0 0 0</pose>
+      <link name="link"><visual name="v"><geometry><box><size>2.9 4.4 0.0008</size></box></geometry>
+      <material><ambient>0.1 0.35 0.75 1</ambient><diffuse>0.15 0.5 1.0 1</diffuse></material></visual></link></model>
+
+    <!-- ============================================ -->
+    <!--  WHEEL STOPPERS (per slot)                  -->
+    <!-- ============================================ -->
+
+    <!-- Row A -->
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_a1</name>
+      <pose>-7.5 8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_a2</name>
+      <pose>-4.5 8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_a3</name>
+      <pose>-1.5 8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_a4</name>
+      <pose>1.5 8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_a5</name>
+      <pose>4.5 8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_a6</name>
+      <pose>7.5 8.0 0.05 0 0 0</pose>
+    </include>
+
+    <!-- Row B -->
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_b1</name>
+      <pose>-7.5 -8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_b2</name>
+      <pose>-4.5 -8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_b3</name>
+      <pose>-1.5 -8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_b4</name>
+      <pose>1.5 -8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_b5</name>
+      <pose>4.5 -8.0 0.05 0 0 0</pose>
+    </include>
+    <include>
+      <uri>model://wheel_stopper</uri>
+      <name>num_b6</name>
+      <pose>7.5 -8.0 0.05 0 0 0</pose>
+    </include>
+
+    <!-- EGO VEHICLE -->
+    <include>
+      <uri>model://ego_hatchback</uri>
+      <name>ego</name>
+      <pose>-11.0 0 0.05 0 0 0</pose>
+    </include>
+
+  </world>
+</sdf>

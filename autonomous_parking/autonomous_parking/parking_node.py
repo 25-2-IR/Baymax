@@ -20,6 +20,7 @@ State machine:
   /parking/no_slot      (Bool)   - 가능한 slot 없음 신호
 """
 
+import json
 import math
 import os
 import yaml
@@ -57,13 +58,6 @@ def quat_to_yaw(q):
     return math.atan2(siny, cosy)
 
 
-# slot_metadata.yaml 기준 관측 포인트
-OBS_POINTS = [
-    {'id': 'obs_1', 'x': -5.0, 'y': 0.0},
-    {'id': 'obs_2', 'x':  5.0, 'y': 0.0},
-]
-
-
 class ParkingNode(Node):
     # Gazebo 충돌 기준으로 wheel_stopper에 닿았을 때의 차량 중심 y좌표.
     # 후방 LiDAR는 y=5.5대에서도 방지턱을 보기 때문에, 완료는 y 기준을 함께 본다.
@@ -86,10 +80,26 @@ class ParkingNode(Node):
     def __init__(self):
         super().__init__('parking_node')
 
+        self.declare_parameter('slot_metadata_file', '')
         pkg = get_package_share_directory('autonomous_parking')
-        with open(os.path.join(pkg, 'config', 'slot_metadata.yaml')) as f:
+        meta_file = self.get_parameter('slot_metadata_file').value
+        if not meta_file:
+            meta_file = os.path.join(pkg, 'config', 'slot_metadata.yaml')
+        with open(meta_file) as f:
             data = yaml.safe_load(f)
         self.slots = {s['id']: s for s in data['slots']}
+
+        _default_obs = [
+            {'id': 'obs_1', 'x': -5.0, 'y': 0.0},
+            {'id': 'obs_2', 'x':  5.0, 'y': 0.0},
+        ]
+        self.obs_points = [
+            {'id': p['id'], 'x': p['x'], 'y': p['y']}
+            for p in data.get('observation_points', _default_obs)
+        ]
+        _entry = data.get('entry_point', {'x': -10.5, 'y': 0.0})
+        self._entry_x = float(_entry['x'])
+        self._entry_y = float(_entry.get('y', 0.0))
 
         self.x = -12.0
         self.y = 0.0
@@ -109,6 +119,10 @@ class ParkingNode(Node):
         self.received_target = False
         self._last_cmd = (0.0, 0.0, 0.0)
         self._lane_drive_early_exit = False  # 조기 완료 플래그
+        self._adj_left_free  = False   # 인접 슬롯 빈칸: 낮은 x (서쪽)
+        self._adj_right_free = False   # 인접 슬롯 빈칸: 높은 x (동쪽)
+        self._lane_drive_offset = 0.0  # 스테이징 x 오프셋 (인접 빈칸 활용)
+        self._vision_occupancy = {}    # vision_node의 최신 점유 상태 {id: bool}
 
         # Nav2 ActionClient
         self._nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
@@ -124,6 +138,7 @@ class ParkingNode(Node):
         # Subscriber
         self.create_subscription(Odometry, '/ego/odom', self._odom_cb, 10)
         self.create_subscription(LaserScan, '/ego/scan', self._scan_cb, 10)
+        self.create_subscription(String, '/parking/slot_states', self._slot_states_cb, 10)
         self.create_subscription(String, '/parking/target_slot', self._target_cb, 10)
         self.create_subscription(Bool, '/parking/no_slot', self._no_slot_cb, 10)
 
@@ -139,6 +154,9 @@ class ParkingNode(Node):
 
         self._stuck_last_pos = (self.x, self.y)
         self._stuck_since = self.get_clock().now()
+
+        self.declare_parameter('user_credential', 'general')
+        self.credential = self.get_parameter('user_credential').value.lower()
 
         self.create_timer(0.05, self._tick)
         self.create_timer(0.5, self._log_status)   # 2 Hz 상태 로그
@@ -156,6 +174,14 @@ class ParkingNode(Node):
         self.ranges = list(msg.ranges)
         self.angle_min = msg.angle_min
         self.angle_inc = msg.angle_increment
+
+    def _slot_states_cb(self, msg):
+        try:
+            self._vision_occupancy = {
+                s['id']: s['occupied'] for s in json.loads(msg.data)
+            }
+        except (json.JSONDecodeError, KeyError):
+            pass
 
     # LANE_DRIVE 이후에는 이미 주행 중인 slot을 덮어쓰지 않도록
     # decision_node의 target slot을 수신할 수 있는 state 목록
@@ -308,12 +334,16 @@ class ParkingNode(Node):
                 return False
         return True
 
-    def _in_slot_boundary(self):
-        """차량 중심이 목표 slot의 ROI 내부에 있으면 True."""
+    def _in_slot_boundary(self, x_left_margin=0.0, x_right_margin=0.0):
+        """차량 중심이 목표 slot의 ROI 내부에 있으면 True.
+
+        x_left_margin:  서쪽(낮은 x) 경계 확장 — 인접 슬롯이 비어있을 때 허용.
+        x_right_margin: 동쪽(높은 x) 경계 확장.
+        """
         roi = self.target_slot.get('roi')
         if not roi:
             return False
-        return (roi['x_min'] < self.x < roi['x_max'] and
+        return (roi['x_min'] - x_left_margin < self.x < roi['x_max'] + x_right_margin and
                 roi['y_min'] < self.y < roi['y_max'])
 
     def _complete_parking(self, reason):
@@ -438,7 +468,10 @@ class ParkingNode(Node):
                 if (
                     self.state == 'PARK_REVERSE' and
                     self.target_slot and
-                    self._in_slot_boundary() and
+                    self._in_slot_boundary(
+                        x_left_margin=self.target_slot.get('width', 2.8),
+                        x_right_margin=self.target_slot.get('width', 2.8),
+                    ) and
                     self._near_stopper_contact_zone()
                 ):
                     self._complete_parking('방지턱 접촉 정지')
@@ -460,7 +493,7 @@ class ParkingNode(Node):
         # ── ENTER_LOT ─────────────────────────────────────────────────────
         elif self.state == 'ENTER_LOT':
             if not self._nav_goal_sent:
-                self._send_nav_goal(-10.5, 0.0)
+                self._send_nav_goal(self._entry_x, self._entry_y)
             elif self._nav_goal_done:
                 if self._nav_goal_succeeded:
                     self.get_logger().info(
@@ -476,7 +509,7 @@ class ParkingNode(Node):
         # ── OBS_DRIVE ─────────────────────────────────────────────────────
         # 양쪽 카메라가 슬롯 열을 커버하므로 관측 yaw 회전 없이 바로 스캔한다.
         elif self.state == 'OBS_DRIVE':
-            obs = OBS_POINTS[self.obs_idx]
+            obs = self.obs_points[self.obs_idx]
             if not self._nav_goal_sent:
                 self._send_nav_goal(obs['x'], obs['y'])
             elif self._nav_goal_done:
@@ -511,27 +544,30 @@ class ParkingNode(Node):
             elapsed = (self.get_clock().now() - self.obs_wait_start).nanoseconds / 1e9
             if elapsed > self.OBS_WAIT_TIMEOUT:
                 self.get_logger().warn(
-                    f'{OBS_POINTS[self.obs_idx]["id"]} timeout — 다음 관측 포인트로 이동'
+                    f'{self.obs_points[self.obs_idx]["id"]} timeout — 다음 관측 포인트로 이동'
                 )
                 self.obs_idx += 1
-                if self.obs_idx >= len(OBS_POINTS):
+                if self.obs_idx >= len(self.obs_points):
                     self.get_logger().error('모든 관측 포인트 소진 — DONE')
                     self.state = 'DONE'
                 else:
                     self.state = 'OBS_DRIVE'
 
         # ── LANE_DRIVE ────────────────────────────────────────────────────
-        # Nav2로 slot x 위치(y=0 레인)까지 이동.
+        # Nav2로 스테이징 x 위치(y=0 레인)까지 이동.
+        # 인접 빈 슬롯이 있으면 staging_x를 해당 방향으로 오프셋해 호 주차 준비.
         elif self.state == 'LANE_DRIVE':
             sx = self.target_slot['center_x']
-            # Nav2 완료 전이라도 이미 충분히 가까우면 바로 TURN으로 전환
-            if abs(self.x - sx) < self.X_ALIGN_TOL and abs(self.y) < 0.6:
+            staging_x = sx + self._lane_drive_offset
+
+            # Nav2 완료 전이라도 스테이징 포인트에 충분히 가까우면 TURN으로 전환
+            if abs(self.x - staging_x) < self.X_ALIGN_TOL and abs(self.y) < 0.6:
                 self._cancel_nav_goal()
                 self._reset_nav_state()
                 self._pub(0.0, 0.0)
                 self.get_logger().info(
                     f"LANE_DRIVE 조기 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                    f"x_err={self.x - sx:.3f}m → TURN_TO_SLOT"
+                    f"staging_err={self.x - staging_x:.3f}m → TURN_TO_SLOT"
                 )
                 self._lane_drive_early_exit = True  # X_ALIGN 건너뜀 플래그
                 self.state = 'TURN_TO_SLOT'
@@ -539,15 +575,18 @@ class ParkingNode(Node):
                 self._stuck_since = self.get_clock().now()
                 return
             if not self._nav_goal_sent:
-                self._send_nav_goal(sx, 0.0)
+                self._send_nav_goal(staging_x, 0.0)
             elif self._nav_goal_done:
                 if self._nav_goal_succeeded:
                     self._reset_nav_state()
                     self._pub(0.0, 0.0)
                     self.get_logger().info(
                         f"LANE_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                        f"target_x={sx:.2f}"
+                        f"staging_x={staging_x:.2f}"
                     )
+                    # 스테이징 오프셋 사용 시 X_ALIGN x 체크 건너뜀
+                    if self._lane_drive_offset != 0.0:
+                        self._lane_drive_early_exit = True
                     self.state = 'TURN_TO_SLOT'
                     self._stuck_last_pos = (self.x, self.y)
                     self._stuck_since = self.get_clock().now()
@@ -639,7 +678,12 @@ class ParkingNode(Node):
 
             contact_y_ok = self._stopper_contact_y_reached()
             contact_lidar_ok = stopper_now and self._near_stopper_contact_zone()
-            in_roi = self._in_slot_boundary()
+            slot_w = self.target_slot.get('width', 2.8)
+            # 실제로 빈 방향만 ROI를 확장해 인접 점유 슬롯 침범 방지
+            x_left_m  = slot_w if self._adj_left_free  else 0.0
+            x_right_m = slot_w if self._adj_right_free else 0.0
+            in_roi = self._in_slot_boundary(x_left_margin=x_left_m,
+                                            x_right_margin=x_right_m)
 
             if in_roi and (contact_y_ok or contact_lidar_ok):
                 stop_reason = 'LiDAR 방지턱 접촉' if contact_lidar_ok else '방지턱 접촉 y 도달'
@@ -648,8 +692,8 @@ class ParkingNode(Node):
             elif contact_y_ok and not in_roi:
                 self._pub(0.0, 0.0)
                 self.get_logger().warn(
-                    f"방지턱 접촉 y에 도달했으나 ROI 밖 — pos=({self.x:.2f},{self.y:.2f}) "
-                    f"x_err={self.x - sx:.3f}m — 정지"
+                    f"방지턱 접촉 y에 도달했으나 x가 슬롯 범위 초과 — "
+                    f"pos=({self.x:.2f},{self.y:.2f}) x_err={self.x - sx:.3f}m — 정지"
                 )
                 self._highlight_slot(self.target_slot, color='blue')
                 self.state = 'DONE'
@@ -674,13 +718,16 @@ class ParkingNode(Node):
                 self._replan()
                 return
 
-            # 후진 중에는 yaw를 slot 방향에 고정해 방지턱에 수직으로 접근한다.
-            # x 오차는 planar_move의 lateral 속도로 작게 보정해 yaw를 비틀지 않는다.
+            # 후진 중 yaw 고정 + lateral로 x 오차 보정.
+            # 인접 빈 슬롯이 있으면 해당 방향으로 보정 폭을 넓혀 호 주차 가능.
             x_err = sx - self.x
             yaw_err = angle_diff(self.slot_target_yaw, self.yaw)
             lat_sign = 1.0 if row == 'A' else -1.0
-            lat_correction = max(-0.12, min(0.12, lat_sign * 0.5 * x_err))
-            ang_correction = max(-0.25, min(0.25, 2.0 * yaw_err))
+            adj_free = self._adj_right_free or self._adj_left_free
+            lat_cap = 0.20 if adj_free else 0.12
+            ang_cap = 0.40 if adj_free else 0.25
+            lat_correction = max(-lat_cap, min(lat_cap, lat_sign * 0.5 * x_err))
+            ang_correction = max(-ang_cap, min(ang_cap, 2.0 * yaw_err))
             speed = min(self.PARK_SPEED, max(0.08, 0.8 * y_remaining))
             if abs(yaw_err) >= 0.12:
                 speed *= 0.5
@@ -692,6 +739,32 @@ class ParkingNode(Node):
 
     # ── 유틸리티 ──────────────────────────────────────────────────────────
 
+    def _find_free_adjacent(self):
+        """목표 슬롯 좌우 인접 슬롯 중 비어있는 방향 반환.
+
+        Returns (left_free, right_free):
+          left_free  → 낮은 x (서쪽) 이웃 슬롯이 비어있음
+          right_free → 높은 x (동쪽) 이웃 슬롯이 비어있음
+
+        vision_node의 최신 점유 데이터(_vision_occupancy) 우선 사용,
+        없으면 초기 metadata 값으로 fallback.
+        """
+        if not self.target_slot:
+            return False, False
+        row = self.target_slot['id'][0]
+        idx = int(self.target_slot['id'][1:])
+        left_id  = f"{row}{idx - 1}"
+        right_id = f"{row}{idx + 1}"
+
+        def slot_is_free(slot_id):
+            if slot_id not in self.slots:
+                return False
+            if slot_id in self._vision_occupancy:
+                return not self._vision_occupancy[slot_id]
+            return not self.slots[slot_id].get('occupied', True)
+
+        return slot_is_free(left_id), slot_is_free(right_id)
+
     def _set_target(self, slot):
         self.target_slot = slot
         # 후방 주차: slot 반대 방향을 바라보고 후진 진입.
@@ -700,20 +773,41 @@ class ParkingNode(Node):
         self.slot_target_yaw = (
             -math.pi / 2 if slot['id'][0] == 'A' else math.pi / 2
         )
+
+        # 인접 빈 슬롯 감지 → 스테이징 오프셋 결정
+        self._adj_left_free, self._adj_right_free = self._find_free_adjacent()
+        ADJ_OFFSET = 1.2   # 인접 빈 공간 활용 시 스테이징 오프셋 (m)
+        if self._adj_right_free:
+            self._lane_drive_offset = ADJ_OFFSET
+        elif self._adj_left_free:
+            self._lane_drive_offset = -ADJ_OFFSET
+        else:
+            self._lane_drive_offset = 0.0
+
+        adj_info = ''
+        if self._lane_drive_offset != 0.0:
+            side = '동쪽' if self._lane_drive_offset > 0 else '서쪽'
+            staging_x = slot['center_x'] + self._lane_drive_offset
+            adj_info = f' | {side} 빈 슬롯 활용 → 스테이징 x={staging_x:.1f}'
+
         self.get_logger().info(
             f"목표 slot: {slot['id']} "
             f"(x={slot['center_x']}, {'북쪽 후진' if slot['id'][0]=='A' else '남쪽 후진'})"
+            + adj_info
         )
         self._highlight_slot(slot, color='green')
 
     def _replan(self):
         """측면 충돌 포기 후 로컬 YAML 기반으로 대체 slot 선택."""
         self._cancel_nav_goal()
-        candidates = [
-            s for s in self.slots.values()
-            if not s['occupied'] and s['type'] == 'general'
-        ]
-        candidates.sort(key=lambda s: abs(s['center_x'] + 10.5))
+        if self.credential == 'handicapped':
+            candidates = [s for s in self.slots.values() if not s['occupied']]
+        else:
+            candidates = [
+                s for s in self.slots.values()
+                if not s['occupied'] and s['type'] == 'general'
+            ]
+        candidates.sort(key=lambda s: abs(s['center_x'] - self._entry_x))
         if candidates:
             self._set_target(candidates[0])
             self.state = 'LANE_DRIVE'

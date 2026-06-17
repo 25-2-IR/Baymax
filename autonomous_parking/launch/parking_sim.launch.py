@@ -1,4 +1,6 @@
 import os
+import tempfile
+import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import (
@@ -33,6 +35,15 @@ def _normalize_credential(value):
     return 'general'
 
 
+_MAP_CHOICES = ('default', 'sparse', 'crowded')
+_CAR_MODELS = ['hatchback', 'hatchback_red', 'hatchback_blue']
+_MAP_LABELS = {
+    'default': '기본 (4/16 점유)',
+    'sparse':  '한산 (2/16 점유)',
+    'crowded': '혼잡 (12/16 점유)',
+}
+
+
 def _pick_korean_font(tk_font):
     candidates = (
         'Noto Sans CJK KR',
@@ -50,10 +61,11 @@ def _pick_korean_font(tk_font):
     return 'TkDefaultFont'
 
 
-def _show_config_gui(default_credential, default_yolo_model):
+def _show_config_gui(default_credential, default_yolo_model, default_map_config):
     config = {
         'user_credential': _normalize_credential(default_credential),
         'yolo_model': default_yolo_model,
+        'map_config': default_map_config if default_map_config in _MAP_CHOICES else 'default',
         'cancelled': False,
     }
 
@@ -117,6 +129,7 @@ def _show_config_gui(default_credential, default_yolo_model):
 
     credential_var = tk.StringVar(value=config['user_credential'])
     yolo_var = tk.StringVar(value=config['yolo_model'])
+    map_var = tk.StringVar(value=config['map_config'])
 
     # ── 헤더 배너 ─────────────────────────────────────────────────────────
     header = tk.Frame(root, bg=C['header_bg'], padx=24, pady=20)
@@ -208,6 +221,51 @@ def _show_config_gui(default_credential, default_yolo_model):
     # ── 구분선 ────────────────────────────────────────────────────────────
     tk.Frame(body, bg=C['card_border'], height=1).pack(fill='x', pady=(8, 16))
 
+    # ── 맵 선택 ───────────────────────────────────────────────────────────
+    tk.Label(
+        body, text='주차장 맵', font=F['section'],
+        bg=C['body_bg'], fg=C['muted'], anchor='w',
+    ).pack(fill='x', pady=(0, 8))
+
+    def make_map_radio(parent, value, label):
+        def refresh(v=None):
+            sel = map_var.get() == value
+            card.configure(
+                bg=C['radio_sel'] if sel else C['card_bg'],
+                highlightbackground=C['radio_border'] if sel else C['card_border'],
+            )
+            radio.configure(bg=C['radio_sel'] if sel else C['card_bg'])
+            lbl.configure(bg=C['radio_sel'] if sel else C['card_bg'])
+
+        card = tk.Frame(
+            parent, bg=C['card_bg'],
+            highlightthickness=1, highlightbackground=C['card_border'],
+            padx=14, pady=10, cursor='hand2',
+        )
+        card.pack(fill='x', pady=(0, 6))
+
+        row = tk.Frame(card, bg=card['bg'])
+        row.pack(fill='x')
+
+        radio = tk.Radiobutton(
+            row, variable=map_var, value=value,
+            bg=card['bg'], activebackground=card['bg'],
+            command=lambda: [map_var.set(value), refresh()],
+            bd=0, highlightthickness=0,
+        )
+        radio.pack(side='left')
+
+        lbl = tk.Label(row, text=label, font=F['body'], bg=card['bg'], fg=C['text'], anchor='w')
+        lbl.pack(side='left', padx=(4, 0))
+
+        for w in (card, row, lbl):
+            w.bind('<Button-1>', lambda e: [map_var.set(value), refresh()])
+        map_var.trace_add('write', lambda *_: refresh())
+        refresh()
+
+    for choice in _MAP_CHOICES:
+        make_map_radio(body, choice, _MAP_LABELS[choice])
+
     # ── YOLO 모델 경로 ────────────────────────────────────────────────────
     tk.Label(
         body, text='YOLOv8 모델 경로', font=F['label'],
@@ -257,6 +315,7 @@ def _show_config_gui(default_credential, default_yolo_model):
     def start():
         config['user_credential'] = credential_var.get()
         config['yolo_model'] = yolo_var.get().strip()
+        config['map_config'] = map_var.get()
         config['cancelled'] = False
         root.destroy()
 
@@ -304,10 +363,11 @@ def _launch_setup(context, *args, **kwargs):
 
     user_credential = LaunchConfiguration('user_credential').perform(context)
     yolo_model = LaunchConfiguration('yolo_model').perform(context)
+    map_config = LaunchConfiguration('map_config').perform(context)
     show_config_gui = LaunchConfiguration('show_config_gui').perform(context)
 
     if _as_bool(show_config_gui):
-        config = _show_config_gui(user_credential, yolo_model)
+        config = _show_config_gui(user_credential, yolo_model, map_config)
         if config['cancelled']:
             return [
                 LogInfo(msg='Parking setup GUI cancelled. Launch stopped.'),
@@ -315,16 +375,64 @@ def _launch_setup(context, *args, **kwargs):
             ]
         user_credential = config['user_credential']
         yolo_model = config['yolo_model']
+        map_config = config['map_config']
+
+    if map_config not in _MAP_CHOICES:
+        map_config = 'default'
+    slot_metadata_file = os.path.join(
+        pkg_dir, 'config', 'maps', f'{map_config}.yaml'
+    )
 
     yolo_msg = yolo_model if yolo_model else 'YAML metadata fallback'
 
     nav2_params = os.path.join(pkg_dir, 'config', 'nav2_params.yaml')
 
+    # Inject occupied cars into a dynamic world file
+    car_xml_blocks = []
+    try:
+        with open(slot_metadata_file, 'r') as f:
+            map_data = yaml.safe_load(f)
+        car_idx = 0
+        for slot in map_data.get('slots', []):
+            if not slot.get('occupied', False):
+                continue
+            cx = slot['center_x']
+            cy = slot['center_y']
+            yaw = slot['yaw']
+            slot_id = slot['id'].lower()
+            model = _CAR_MODELS[car_idx % len(_CAR_MODELS)]
+            car_idx += 1
+            spawn_y = 6.8 if cy > 0 else -6.8
+            car_xml_blocks.append(
+                f'    <include>\n'
+                f'      <uri>model://{model}</uri>\n'
+                f'      <name>car_{slot_id}</name>\n'
+                f'      <pose>{cx} {spawn_y} 0 0 0 {yaw}</pose>\n'
+                f'      <static>true</static>\n'
+                f'    </include>'
+            )
+    except Exception as exc:
+        print(f'[parking_sim] 차량 world 삽입 실패: {exc}')
+
+    with open(world_file, 'r') as f:
+        world_content = f.read()
+    if car_xml_blocks:
+        world_content = world_content.replace(
+            '  </world>',
+            '\n' + '\n\n'.join(car_xml_blocks) + '\n\n  </world>',
+        )
+    tmp_world = tempfile.NamedTemporaryFile(
+        mode='w', suffix='.world', delete=False, prefix='parking_'
+    )
+    tmp_world.write(world_content)
+    tmp_world.close()
+    world_file = tmp_world.name
+
     return [
         LogInfo(
             msg=(
                 f'Parking config: user_credential={user_credential}, '
-                f'yolo_model={yolo_msg}'
+                f'map={map_config}, yolo_model={yolo_msg}'
             )
         ),
 
@@ -420,6 +528,7 @@ def _launch_setup(context, *args, **kwargs):
             parameters=[{
                 'use_sim_time': True,
                 'yolo_model': yolo_model,
+                'slot_metadata_file': slot_metadata_file,
             }],
         ),
 
@@ -461,6 +570,13 @@ def generate_launch_description():
         description='Path to YOLOv8 .pt model file (empty = yaml fallback)',
     )
 
+    # Map configuration: default | sparse | crowded
+    map_config_arg = DeclareLaunchArgument(
+        'map_config',
+        default_value='default',
+        description='Parking lot occupancy map: default | sparse | crowded',
+    )
+
     show_config_gui_arg = DeclareLaunchArgument(
         'show_config_gui',
         default_value='true',
@@ -470,6 +586,7 @@ def generate_launch_description():
     return LaunchDescription([
         credential_arg,
         yolo_model_arg,
+        map_config_arg,
         show_config_gui_arg,
         OpaqueFunction(function=_launch_setup),
     ])

@@ -26,6 +26,10 @@ robot_spawn:
   y: 0.0
   yaw: 0.0
 
+entry_point:
+  x: -10.5
+  y: 0.0
+
 slots:
   # === Row A (North, y=4.0~8.5, yaw=-pi/2) ===
   - id: "A1"

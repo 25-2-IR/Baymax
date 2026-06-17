@@ -299,45 +299,6 @@
 
 
     <!-- ============================================ -->
-    <!--         OCCUPIED VEHICLES (4 hatchbacks)     -->
-    <!--   A4 (x=-1.4), A7 (x=7.0)                    -->
-    <!--   B3 (x=-4.2), B6 (x=4.2)                    -->
-    <!--   yaw = -pi/2 for Row A, +pi/2 for Row B     -->
-    <!-- ============================================ -->
-
-    <!-- Car in slot A4 (red hatchback) -->
-    <include>
-      <uri>model://hatchback_red</uri>
-      <name>car_a4</name>
-      <pose>-1.4 6.8 0 0 0 -1.5708</pose>
-      <static>true</static>
-    </include>
-
-    <!-- Car in slot A7 (blue hatchback) -->
-    <include>
-      <uri>model://hatchback_blue</uri>
-      <name>car_a7</name>
-      <pose>7.0 6.8 0 0 0 -1.5708</pose>
-      <static>true</static>
-    </include>
-
-    <!-- Car in slot B3 (regular hatchback) -->
-    <include>
-      <uri>model://hatchback</uri>
-      <name>car_b3</name>
-      <pose>-4.2 -6.8 0 0 0 1.5708</pose>
-      <static>true</static>
-    </include>
-
-    <!-- Car in slot B6 (red hatchback) -->
-    <include>
-      <uri>model://hatchback_red</uri>
-      <name>car_b6</name>
-      <pose>4.2 -6.8 0 0 0 1.5708</pose>
-      <static>true</static>
-    </include>
-
-    <!-- ============================================ -->
     <!--          SLOT NUMBER MARKERS (yellow)        -->
     <!--   Small yellow rectangles at front of slots  -->
     <!-- ============================================ -->

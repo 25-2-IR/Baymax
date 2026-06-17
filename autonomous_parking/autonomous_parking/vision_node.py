@@ -49,10 +49,15 @@ class VisionNode(Node):
         super().__init__('vision_node')
 
         self.declare_parameter('yolo_model', '')
+        self.declare_parameter('slot_metadata_file', '')
         model_path = self.get_parameter('yolo_model').value
 
         pkg = get_package_share_directory('autonomous_parking')
-        with open(os.path.join(pkg, 'config', 'slot_metadata.yaml')) as f:
+        metadata_file = self.get_parameter('slot_metadata_file').value
+        if not metadata_file:
+            metadata_file = os.path.join(pkg, 'config', 'slot_metadata.yaml')
+        self.get_logger().info(f'슬롯 메타데이터: {metadata_file}')
+        with open(metadata_file) as f:
             data = yaml.safe_load(f)
         self.slots = {s['id']: dict(s) for s in data['slots']}
 

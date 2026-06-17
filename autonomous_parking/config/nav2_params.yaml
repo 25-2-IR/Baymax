@@ -184,7 +184,7 @@ global_costmap:
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         cost_scaling_factor: 2.0
-        inflation_radius: 0.40
+        inflation_radius: 0.22
       always_send_full_costmap: true
 
 local_costmap:
@@ -221,7 +221,7 @@ local_costmap:
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
         cost_scaling_factor: 2.0
-        inflation_radius: 0.40
+        inflation_radius: 0.22
       always_send_full_costmap: true
 
 smoother_server:

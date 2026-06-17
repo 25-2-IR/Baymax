@@ -35,6 +35,11 @@ config_files = glob('config/*.yaml')
 if config_files:
     data_files.append((os.path.join('share', package_name, 'config'), config_files))
 
+# config/maps 파일
+map_config_files = glob('config/maps/*.yaml')
+if map_config_files:
+    data_files.append((os.path.join('share', package_name, 'config', 'maps'), map_config_files))
+
 # world 파일
 world_files = glob('worlds/*.world')
 if world_files:
