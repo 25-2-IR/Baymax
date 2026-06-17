@@ -34,6 +34,7 @@ from nav_msgs.msg import Odometry
 from nav2_msgs.action import NavigateToPose
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, String
+from visualization_msgs.msg import Marker
 from ament_index_python.packages import get_package_share_directory
 
 try:
@@ -134,6 +135,9 @@ class ParkingNode(Node):
         # Publisher
         self.cmd_pub = self.create_publisher(Twist, '/ego/cmd_vel', 10)
         self.obs_trigger_pub = self.create_publisher(Bool, '/parking/obs_trigger', 10)
+        self._result_pub = self.create_publisher(String, '/parking/result', 10)
+        self._target_marker_pub = self.create_publisher(Marker, '/parking/target_marker', 10)
+        self._park_start_time = None
 
         # Subscriber
         self.create_subscription(Odometry, '/ego/odom', self._odom_cb, 10)
@@ -201,6 +205,27 @@ class ParkingNode(Node):
             return
         self.get_logger().info(f'decision_node 선택 slot: {slot_id}')
         self._set_target(self.slots[slot_id])
+
+        # OBS_WAIT 상태에서만 중간 obs 경유 여부를 판단한다.
+        # OBS_DRIVE 중에는 현재 nav goal(이전 obs 포인트 도착)을 완료시키고
+        # 그 후 OBS_WAIT에서 다시 판단하도록 received_target만 True로 세운다.
+        if self.state == 'OBS_WAIT':
+            target_x = self.target_slot['center_x']
+            next_idx = self.obs_idx + 1
+            if next_idx < len(self.obs_points):
+                next_obs_x = self.obs_points[next_idx].get('x', 0.0)
+                if self.x < next_obs_x < target_x:
+                    nid = self.obs_points[next_idx]['id']
+                    self.get_logger().info(
+                        f'target {slot_id} (x={target_x:.1f}) 도달 전 '
+                        f'{nid} (x={next_obs_x:.1f}) 경유 필요 — obs_idx {self.obs_idx}→{next_idx}'
+                    )
+                    self.obs_idx = next_idx
+                    self.received_target = False
+                    self._reset_nav_state()
+                    self.state = 'OBS_DRIVE'
+                    return
+
         self.received_target = True
 
     def _no_slot_cb(self, msg):
@@ -208,6 +233,7 @@ class ParkingNode(Node):
             self.get_logger().error('유효한 slot 없음 — DONE으로 전환')
             self._cancel_nav_goal()
             self._pub(0.0, 0.0)
+            self._publish_result(False, '유효한 slot 없음')
             self.state = 'DONE'
 
     # ── Nav2 ─────────────────────────────────────────────────────────────
@@ -357,6 +383,8 @@ class ParkingNode(Node):
             f"rear={rear_dist:.2f}m"
         )
         self._highlight_slot(self.target_slot, color='blue')
+        self._publish_target_marker(self.target_slot, 'blue')
+        self._publish_result(True, reason)
         self.state = 'DONE'
 
     # ── Gazebo slot highlight ──────────────────────────────────────────────
@@ -486,6 +514,7 @@ class ParkingNode(Node):
         # ── INIT ──────────────────────────────────────────────────────────
         if self.state == 'INIT':
             self.get_logger().info('주차장 진입 시작')
+            self._park_start_time = self.get_clock().now()
             self.state = 'ENTER_LOT'
             self._stuck_last_pos = (self.x, self.y)
             self._stuck_since = self.get_clock().now()
@@ -796,6 +825,7 @@ class ParkingNode(Node):
             + adj_info
         )
         self._highlight_slot(slot, color='green')
+        self._publish_target_marker(slot, 'cyan')
 
     def _replan(self):
         """측면 충돌 포기 후 로컬 YAML 기반으로 대체 slot 선택."""
@@ -813,7 +843,47 @@ class ParkingNode(Node):
             self.state = 'LANE_DRIVE'
         else:
             self.get_logger().error('빈 slot 없음 — DONE')
+            self._publish_result(False, '재선택 실패 - 빈 slot 없음')
             self.state = 'DONE'
+
+
+    def _publish_result(self, success, reason):
+        elapsed = 0.0
+        if self._park_start_time:
+            elapsed = (self.get_clock().now() - self._park_start_time).nanoseconds / 1e9
+        payload = {
+            'slot_id': self.target_slot['id'] if self.target_slot else '',
+            'success': success,
+            'elapsed_sec': round(elapsed, 2),
+            'reason': reason,
+            'final_x': round(self.x, 3),
+            'final_y': round(self.y, 3),
+        }
+        msg = String()
+        msg.data = json.dumps(payload, ensure_ascii=False)
+        self._result_pub.publish(msg)
+        self.get_logger().info(f'주차 결과: {msg.data}')
+
+    def _publish_target_marker(self, slot, color='cyan'):
+        m = Marker()
+        m.header.frame_id = 'odom'
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.ns = 'target_slot'
+        m.id = 0
+        m.type = Marker.CUBE
+        m.action = Marker.ADD
+        m.pose.position.x = float(slot['center_x'])
+        m.pose.position.y = float(slot['center_y'])
+        m.pose.position.z = 0.12
+        m.pose.orientation.w = 1.0
+        m.scale.x = float(slot.get('width', 2.8)) - 0.2
+        m.scale.y = float(slot.get('depth', 4.5)) - 0.2
+        m.scale.z = 0.12
+        if color == 'blue':
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 0.5, 1.0, 0.8
+        else:
+            m.color.r, m.color.g, m.color.b, m.color.a = 0.0, 0.9, 1.0, 0.7
+        self._target_marker_pub.publish(m)
 
 
 def main(args=None):

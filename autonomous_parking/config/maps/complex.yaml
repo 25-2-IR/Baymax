@@ -1,0 +1,197 @@
+# Map: complex — 지하미로 (16슬롯, 14개 점유)
+# Free: A7, B7 (dead-end zone, east of passage wall at x=5.6)
+# S-curve deflectors force non-trivial Nav2 path through the lane
+# Narrow passage at x=5.6 (5m gap, y=-2.5 to +2.5) leads to dead-end zone
+# SLAM / local planner / obstacle avoidance 종합 테스트용
+
+parking_lot:
+  name: "complex_parking_lot"
+  dimensions:
+    width: 22.4
+    height: 17.0
+  lane:
+    y_min: -3.0
+    y_max: 3.0
+    width: 6.0
+
+observation_points:
+  - id: "obs_1"
+    x: -5.0
+    y: 0.0
+    description: "Left observation — cameras cover A1~A4, B1~B4"
+  - id: "obs_2"
+    x: 5.0
+    y: 0.0
+    description: "Right observation (west of passage) — cameras cover A5~A8, B5~B8"
+
+robot_spawn:
+  x: -12.0
+  y: 0.0
+  yaw: 0.0
+
+entry_point:
+  x: -10.5
+  y: 0.0
+
+slots:
+  # === Row A (North, y=4.0~8.5, yaw=-pi/2) ===
+  - id: "A1"
+    type: "handicapped"
+    center_x: -9.8
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -11.2, x_max: -8.4, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  - id: "A2"
+    type: "handicapped"
+    center_x: -7.0
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -8.4, x_max: -5.6, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  - id: "A3"
+    type: "general"
+    center_x: -4.2
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -5.6, x_max: -2.8, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  - id: "A4"
+    type: "general"
+    center_x: -1.4
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -2.8, x_max: 0.0, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  - id: "A5"
+    type: "general"
+    center_x: 1.4
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 0.0, x_max: 2.8, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  - id: "A6"
+    type: "general"
+    center_x: 4.2
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 2.8, x_max: 5.6, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  - id: "A7"
+    type: "general"
+    center_x: 7.0
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 5.6, x_max: 8.4, y_min: 4.0, y_max: 8.5}
+    occupied: false   # dead-end zone target — requires S-curve + passage navigation
+
+  - id: "A8"
+    type: "general"
+    center_x: 9.8
+    center_y: 6.25
+    yaw: -1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 8.4, x_max: 11.2, y_min: 4.0, y_max: 8.5}
+    occupied: true
+
+  # === Row B (South, y=-4.0~-8.5, yaw=pi/2) ===
+  - id: "B1"
+    type: "handicapped"
+    center_x: -9.8
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -11.2, x_max: -8.4, y_min: -8.5, y_max: -4.0}
+    occupied: true
+
+  - id: "B2"
+    type: "handicapped"
+    center_x: -7.0
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -8.4, x_max: -5.6, y_min: -8.5, y_max: -4.0}
+    occupied: true
+
+  - id: "B3"
+    type: "general"
+    center_x: -4.2
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -5.6, x_max: -2.8, y_min: -8.5, y_max: -4.0}
+    occupied: true
+
+  - id: "B4"
+    type: "general"
+    center_x: -1.4
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: -2.8, x_max: 0.0, y_min: -8.5, y_max: -4.0}
+    occupied: true
+
+  - id: "B5"
+    type: "general"
+    center_x: 1.4
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 0.0, x_max: 2.8, y_min: -8.5, y_max: -4.0}
+    occupied: true
+
+  - id: "B6"
+    type: "general"
+    center_x: 4.2
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 2.8, x_max: 5.6, y_min: -8.5, y_max: -4.0}
+    occupied: true
+
+  - id: "B7"
+    type: "general"
+    center_x: 7.0
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 5.6, x_max: 8.4, y_min: -8.5, y_max: -4.0}
+    occupied: false   # dead-end zone target — requires S-curve + passage navigation
+
+  - id: "B8"
+    type: "general"
+    center_x: 9.8
+    center_y: -6.25
+    yaw: 1.5708
+    width: 2.8
+    depth: 4.5
+    roi: {x_min: 8.4, x_max: 11.2, y_min: -8.5, y_max: -4.0}
+    occupied: true

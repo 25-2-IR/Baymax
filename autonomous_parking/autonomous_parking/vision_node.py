@@ -27,6 +27,7 @@ from std_msgs.msg import String, Bool
 from sensor_msgs.msg import Image, LaserScan
 from nav_msgs.msg import Odometry
 from ament_index_python.packages import get_package_share_directory
+from visualization_msgs.msg import Marker, MarkerArray
 
 try:
     from cv_bridge import CvBridge
@@ -100,6 +101,8 @@ class VisionNode(Node):
         self.create_subscription(Bool, '/parking/obs_trigger', self._trigger_cb, 10)
 
         self.pub = self.create_publisher(String, '/parking/slot_states', 10)
+        self.marker_pub = self.create_publisher(MarkerArray, '/parking/slot_markers', 10)
+        self._slot_id_map = {sid: i for i, sid in enumerate(sorted(self.slots.keys()))}
         self.create_timer(0.02, self._tick)
 
         self.get_logger().info('Vision node 시작')
@@ -259,6 +262,53 @@ class VisionNode(Node):
         self.get_logger().info(
             f'slot_states 발행: {sum(1 for s in slots.values() if s["occupied"])}개 점유'
         )
+        self._publish_slot_markers(slots)
+
+
+    def _publish_slot_markers(self, slots):
+        array = MarkerArray()
+        stamp = self.get_clock().now().to_msg()
+        for sid, slot in slots.items():
+            idx = self._slot_id_map.get(sid, 0)
+            occupied = slot.get('occupied', False)
+
+            m = Marker()
+            m.header.frame_id = 'odom'
+            m.header.stamp = stamp
+            m.ns = 'slots'
+            m.id = idx
+            m.type = Marker.CUBE
+            m.action = Marker.ADD
+            m.pose.position.x = float(slot['center_x'])
+            m.pose.position.y = float(slot['center_y'])
+            m.pose.position.z = 0.05
+            m.pose.orientation.w = 1.0
+            m.scale.x = float(slot.get('width', 2.8))
+            m.scale.y = float(slot.get('depth', 4.5))
+            m.scale.z = 0.1
+            if occupied:
+                m.color.r, m.color.g, m.color.b, m.color.a = 1.0, 0.2, 0.2, 0.5
+            else:
+                m.color.r, m.color.g, m.color.b, m.color.a = 0.2, 1.0, 0.2, 0.4
+            array.markers.append(m)
+
+            t = Marker()
+            t.header.frame_id = 'odom'
+            t.header.stamp = stamp
+            t.ns = 'slot_labels'
+            t.id = idx
+            t.type = Marker.TEXT_VIEW_FACING
+            t.action = Marker.ADD
+            t.pose.position.x = float(slot['center_x'])
+            t.pose.position.y = float(slot['center_y'])
+            t.pose.position.z = 0.8
+            t.pose.orientation.w = 1.0
+            t.scale.z = 0.6
+            t.color.r = t.color.g = t.color.b = t.color.a = 1.0
+            t.text = f"{sid}\n{'점유' if occupied else '빈칸'}"
+            array.markers.append(t)
+
+        self.marker_pub.publish(array)
 
 
 def main(args=None):

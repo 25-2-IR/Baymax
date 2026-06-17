@@ -30,8 +30,8 @@ launch_files = glob('launch/*.launch.py')
 if launch_files:
     data_files.append((os.path.join('share', package_name, 'launch'), launch_files))
 
-# config 파일
-config_files = glob('config/*.yaml')
+# config 파일 (yaml + rviz)
+config_files = glob('config/*.yaml') + glob('config/*.rviz')
 if config_files:
     data_files.append((os.path.join('share', package_name, 'config'), config_files))
 

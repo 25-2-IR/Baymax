@@ -35,12 +35,19 @@ def _normalize_credential(value):
     return 'general'
 
 
-_MAP_CHOICES = ('default', 'sparse', 'crowded')
+_MAP_CHOICES = ('default', 'sparse', 'crowded', 'alternating', 'compact', 'complex')
 _CAR_MODELS = ['hatchback', 'hatchback_red', 'hatchback_blue']
 _MAP_LABELS = {
-    'default': '기본 (4/16 점유)',
-    'sparse':  '한산 (2/16 점유)',
-    'crowded': '혼잡 (12/16 점유)',
+    'default':     '기본 (4/16 점유)',
+    'sparse':      '한산 (2/16 점유)',
+    'crowded':     '혼잡 (12/16 점유)',
+    'alternating': '체커 (8/16 점유)',
+    'compact':     '소형 6칸 (6/12 점유)',
+    'complex':     '지하미로 S자+막다른골목 (14/16 점유)',
+}
+_MAP_WORLDS = {
+    'compact': 'compact_lot.world',
+    'complex': 'complex_lot.world',
 }
 
 
@@ -356,7 +363,6 @@ def _launch_setup(context, *args, **kwargs):
     pkg_dir = get_package_share_directory('autonomous_parking')
     gazebo_ros_dir = get_package_share_directory('gazebo_ros')
 
-    world_file = os.path.join(pkg_dir, 'worlds', 'parking_lot.world')
     models_path = os.path.join(pkg_dir, 'models')
     gazebo_model_path = '/usr/share/gazebo-11/models'
     gazebo_resource_path = '/usr/share/gazebo-11'
@@ -382,6 +388,9 @@ def _launch_setup(context, *args, **kwargs):
     slot_metadata_file = os.path.join(
         pkg_dir, 'config', 'maps', f'{map_config}.yaml'
     )
+
+    world_name = _MAP_WORLDS.get(map_config, 'parking_lot.world')
+    world_file = os.path.join(pkg_dir, 'worlds', world_name)
 
     yolo_msg = yolo_model if yolo_model else 'YAML metadata fallback'
 
@@ -550,7 +559,19 @@ def _launch_setup(context, *args, **kwargs):
             executable='parking_node',
             name='parking_node',
             output='screen',
-            parameters=[{'use_sim_time': True}],
+            parameters=[{
+                'use_sim_time': True,
+                'slot_metadata_file': slot_metadata_file,
+            }],
+        ),
+
+        # 4. RViz2 — slot marker + LiDAR + path visualization
+        Node(
+            package='rviz2',
+            executable='rviz2',
+            name='rviz2',
+            output='screen',
+            arguments=['-d', os.path.join(pkg_dir, 'config', 'parking.rviz')],
         ),
     ]
 
