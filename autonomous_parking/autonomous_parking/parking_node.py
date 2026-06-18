@@ -120,7 +120,10 @@ class ParkingNode(Node):
         self._vision_occupancy = {}    # vision_node의 최신 점유 상태 {id: bool}
         self._avoid_committed_lat: float = 0.0  # 장애물 회피 방향 고정 (0=미설정)
         self._lane_avoid_since = None           # 회피 시작 시각 (타임아웃용)
+        self._avoid_flip_tried: bool = False    # 타임아웃 후 반대방향 재시도 여부
         self._last_avoid_log: tuple = ()        # 중복 로그 억제용 (dir, fwd, y)
+        self._last_avoid_log_time = None        # 마지막 회피 로그 시각 (3s 강제출력용)
+        self._lane_avoid_total_since = None     # 누적 회피 시작 (리셋 없음, 20s 한계)
 
         # Nav2 ActionClient
         self._nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
@@ -557,7 +560,6 @@ class ParkingNode(Node):
                     f'ENTER_LOT 완료 — pos=({self.x:.2f},{self.y:.2f})'
                 )
                 self._slot_wait_start = self.get_clock().now()
-                self.received_target = False
                 self.state = 'SLOT_WAIT'
             else:
                 self._pub(self.LANE_SPEED * 0.5, 0.0)
@@ -595,6 +597,7 @@ class ParkingNode(Node):
                     f"staging_x={staging_x:.2f} → TURN_TO_SLOT"
                 )
                 self._lane_drive_early_exit = True
+                self._lane_avoid_total_since = None  # 정상 완료 시 누적 타이머 초기화
                 self.state = 'TURN_TO_SLOT'
                 self._stuck_last_pos = (self.x, self.y)
                 self._stuck_since = self.get_clock().now()
@@ -602,27 +605,74 @@ class ParkingNode(Node):
                 # 전방 장애물 감지 — 좌우 여유 확인 후 회피 또는 대기
                 fwd_d = self._front_obstacle_dist()
                 if fwd_d < self.LANE_OBSTACLE_DIST:
+                    # 누적 타이머: 처음 막힌 순간부터 카운트 (개별 사이클 리셋과 별개)
+                    if self._lane_avoid_total_since is None:
+                        self._lane_avoid_total_since = self.get_clock().now()
+
                     # 방향을 최초 한 번만 결정 — 매 틱 재계산 시 좌우 진동 발생
                     if self._avoid_committed_lat == 0.0:
                         self._avoid_committed_lat = self._lane_avoid_lat()
                         self._lane_avoid_since = self.get_clock().now()
 
-                    # 회피 타임아웃: 8초 이상 전방 통과 못 하면 슬롯 재선택
+                    # 회피 타임아웃: 8초 이상 전방 통과 못 하면
+                    #   1차: 반대 방향으로 재시도 (flip)
+                    #   2차: SLOT_WAIT으로 슬롯 재선택
+                    _now = self.get_clock().now()
+                    # 누적 타이머 (사이클 리셋 없음) — 20s 초과 시 강제 SLOT_WAIT
+                    _total_elapsed = (
+                        (_now - self._lane_avoid_total_since).nanoseconds / 1e9
+                        if self._lane_avoid_total_since else 0.0
+                    )
+                    if _total_elapsed > 20.0:
+                        self.get_logger().warn(
+                            f'LANE_DRIVE 회피 누적 타임아웃 ({_total_elapsed:.1f}s) — '
+                            f'fwd={fwd_d:.2f}m y={self.y:.2f}, 슬롯 재선택'
+                        )
+                        self._pub(0.0, 0.0)
+                        self._avoid_committed_lat = 0.0
+                        self._lane_avoid_since = None
+                        self._lane_avoid_total_since = None
+                        self._avoid_flip_tried = False
+                        self._last_avoid_log = ()
+                        self._last_avoid_log_time = None
+                        self.state = 'SLOT_WAIT'
+                        self._stuck_last_pos = (self.x, self.y)
+                        self._stuck_since = self.get_clock().now()
+                        return
+
                     if self._lane_avoid_since is not None:
                         elapsed = (
-                            self.get_clock().now() - self._lane_avoid_since
+                            _now - self._lane_avoid_since
                         ).nanoseconds / 1e9
                         if elapsed > 8.0:
-                            self.get_logger().warn(
-                                f'LANE_DRIVE 회피 타임아웃 ({elapsed:.1f}s) — '
-                                f'fwd={fwd_d:.2f}m, 슬롯 재선택'
-                            )
-                            self._pub(0.0, 0.0)
-                            self._avoid_committed_lat = 0.0
-                            self._lane_avoid_since = None
-                            self.state = 'SLOT_WAIT'
-                            self._stuck_last_pos = (self.x, self.y)
-                            self._stuck_since = self.get_clock().now()
+                            if not self._avoid_flip_tried:
+                                # 1차 타임아웃 — 반대 방향으로 flip 후 재시도
+                                flipped = -self._avoid_committed_lat if self._avoid_committed_lat != 0.0 else 1.2
+                                self.get_logger().warn(
+                                    f'LANE_DRIVE 회피 타임아웃 ({elapsed:.1f}s) — '
+                                    f'반대방향({"좌" if flipped > 0 else "우"}) 재시도'
+                                )
+                                self._avoid_committed_lat = flipped
+                                self._lane_avoid_since = _now
+                                self._avoid_flip_tried = True
+                                self._last_avoid_log = ()
+                                self._last_avoid_log_time = None
+                            else:
+                                # 2차 타임아웃 — 슬롯 재선택
+                                self.get_logger().warn(
+                                    f'LANE_DRIVE 회피 2차 타임아웃 ({elapsed:.1f}s) — '
+                                    f'fwd={fwd_d:.2f}m, 슬롯 재선택'
+                                )
+                                self._pub(0.0, 0.0)
+                                self._avoid_committed_lat = 0.0
+                                self._lane_avoid_since = None
+                                self._lane_avoid_total_since = None
+                                self._avoid_flip_tried = False
+                                self._last_avoid_log = ()
+                                self._last_avoid_log_time = None
+                                self.state = 'SLOT_WAIT'
+                                self._stuck_last_pos = (self.x, self.y)
+                                self._stuck_since = self.get_clock().now()
                             return
 
                     avoid_lat = self._avoid_committed_lat
@@ -642,12 +692,19 @@ class ParkingNode(Node):
                         avoid_fwd = 0.0
                         _dir = '좌' if avoid_lat > 0 else '우'
                         _log_key = (_dir, round(fwd_d, 1), round(self.y, 1))
-                        if _log_key != self._last_avoid_log:
+                        # 값이 달라지거나 3초마다 강제 출력
+                        _force_log = (
+                            self._last_avoid_log_time is None or
+                            (_now - self._last_avoid_log_time).nanoseconds / 1e9 >= 3.0
+                        )
+                        if _log_key != self._last_avoid_log or _force_log:
                             self.get_logger().info(
                                 f'LANE_DRIVE 장애물 회피: {_dir} '
-                                f'fwd={fwd_d:.2f}m y={self.y:.2f}'
+                                f'fwd={fwd_d:.2f}m y={self.y:.2f} '
+                                f'(누적={_total_elapsed:.0f}s)'
                             )
                             self._last_avoid_log = _log_key
+                            self._last_avoid_log_time = _now
                         self._pub(avoid_fwd, 0.0, avoid_lat)
                     else:
                         self._pub(0.0, 0.0)
@@ -664,6 +721,8 @@ class ParkingNode(Node):
                     if fwd_d >= clear_thresh:
                         self._avoid_committed_lat = 0.0
                         self._lane_avoid_since = None
+                        self._lane_avoid_total_since = None  # 장애물 완전 통과 시 누적 초기화
+                        self._last_avoid_log_time = None
 
                 x_remaining = staging_x - self.x
                 speed = min(self.LANE_SPEED, max(0.3, x_remaining * 0.5))
@@ -855,6 +914,11 @@ class ParkingNode(Node):
 
     def _set_target(self, slot):
         self.target_slot = slot
+        # 새 슬롯 받으면 회피 상태 초기화
+        self._avoid_committed_lat = 0.0
+        self._lane_avoid_since = None
+        self._avoid_flip_tried = False
+        self._last_avoid_log = ()
         # 후방 주차: slot 반대 방향을 바라보고 후진 진입.
         # Row A (북쪽, y+): 남향(-π/2) → 후진하면 북쪽으로 진입
         # Row B (남쪽, y-): 북향(+π/2) → 후진하면 남쪽으로 진입
