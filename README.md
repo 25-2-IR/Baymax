@@ -4,8 +4,6 @@
 
 주차 슬롯 유형(일반/장애인 전용) 분류와 사용자 자격 기반 필터링을 자율 주행·주차 파이프라인에 통합한 ROS 2 시뮬레이션 프로젝트입니다.
 
-> ROS 2 Humble, `ament_python`, Python 노드, `colcon build --symlink-install`, `source install/setup.bash` 흐름을 따릅니다. 시뮬레이션은 Gazebo Classic(`gazebo_ros`) + `parking_lot.world` 기반이며, 경로 계획·추종에 **Nav2**를 사용합니다.
-
 ---
 
 ## 환경
@@ -18,7 +16,7 @@
 | 시뮬레이터 | Gazebo Classic (`gazebo_ros`) |
 | Python | 3.10 |
 | 내비게이션 | Nav2 (NavigateToPose action) |
-| 비전 | YOLOv8 선택 사용, 없으면 YAML fallback |
+| 비전 | YOLOv8 차량 감지 (점유 판단) + YAML 슬롯 타입 |
 
 ---
 
@@ -33,58 +31,98 @@ IL/
 │   │   ├── decision_node.py       # 사용자 자격 기반 슬롯 선택
 │   │   └── cmd_vel_relay.py       # Nav2 /cmd_vel → /ego/cmd_vel 릴레이
 │   ├── config/
-│   │   ├── slot_metadata.yaml     # 슬롯 좌표, 유형, ROI, 초기 점유 상태
-│   │   └── nav2_params.yaml       # Nav2 전체 스택 파라미터
+│   │   ├── slot_metadata.yaml     # 슬롯 좌표, 유형, ROI, 초기 점유 상태 (기본)
+│   │   ├── nav2_params.yaml       # Nav2 전체 스택 파라미터
+│   │   ├── parking.rviz           # RViz2 설정
+│   │   └── maps/                  # 맵별 슬롯 메타데이터
+│   │       ├── default.yaml       # 기본 (4/16 점유)
+│   │       ├── sparse.yaml        # 한산 (2/16 점유)
+│   │       ├── crowded.yaml       # 혼잡 (12/16 점유)
+│   │       ├── alternating.yaml   # 체커 (8/16 점유)
+│   │       ├── compact.yaml       # 소형 6칸 (6/12 점유)
+│   │       └── complex.yaml       # 지하미로 (14/16 점유)
 │   ├── launch/
 │   │   └── parking_sim.launch.py  # Gazebo + Nav2 + 전체 파이프라인
-│   ├── models/                    # ego_hatchback, 주차 차량, 방지턱 모델
+│   ├── models/
+│   │   ├── best.pt                # YOLOv8 가중치 (차량·ISA 마크 감지)
+│   │   ├── ego_hatchback/         # 자아 차량 모델
+│   │   ├── hatchback/             # 주차 차량 모델 (흰색)
+│   │   ├── hatchback_blue/        # 주차 차량 모델 (파란색)
+│   │   ├── hatchback_red/         # 주차 차량 모델 (빨간색)
+│   │   └── wheel_stopper/         # 방지턱 모델
 │   ├── worlds/
-│   │   └── parking_lot.world
+│   │   ├── parking_lot.world      # 기본/sparse/crowded/alternating 맵용
+│   │   ├── compact_lot.world      # compact 맵용
+│   │   └── complex_lot.world      # complex 맵용
 │   ├── media/                     # ISA 마커 텍스처
+│   ├── requirements.txt
 │   ├── setup.py
 │   └── package.xml
+├── tools/
+│   └── save_ros_images_multi.py   # 다중 카메라 이미지 수집 도구 (학습 데이터용)
 ├── build/                         # colcon 산출물
-├── docs/
-│   └── images/                    # README 이미지
 ├── install/                       # colcon 산출물
 └── log/                           # 빌드 로그
 ```
 
 ---
 
-## 빌드 및 실행
+## 실행 방법
+
+### 1. 의존성 설치
+
+처음 한 번만 실행합니다.
 
 ```bash
 cd ~/IL
-colcon build --symlink-install
+rosdep install --from-paths autonomous_parking --ignore-src -r -y
+pip install -r autonomous_parking/requirements.txt
+```
+
+### 2. 빌드
+
+```bash
+cd ~/IL
+colcon build --symlink-install --packages-select autonomous_parking
 source install/setup.bash
 ```
 
-전체 파이프라인 실행:
+> 새 터미널을 열 때마다 `source ~/IL/install/setup.bash`를 실행해야 합니다.
+> `~/.bashrc`에 추가해두면 편합니다.
+
+### 3. 실행
+
+#### GUI 모드 (기본)
 
 ```bash
 ros2 launch autonomous_parking parking_sim.launch.py
 ```
 
-실행하면 설정 GUI가 열리고, 일반 슬롯 또는 장애인 전용 슬롯 우선 배정을 선택합니다.
+실행하면 설정 창이 열립니다. 슬롯 유형(일반/장애인 우선)과 주차장 맵을 선택한 뒤 **시뮬레이션 시작**을 누르면 Gazebo + Nav2 + RViz2가 함께 뜹니다.
 
-GUI 없이 바로 실행:
+#### CLI 모드 (GUI 없이)
 
 ```bash
-# 일반 슬롯
+# 일반 슬롯, 기본 맵
 ros2 launch autonomous_parking parking_sim.launch.py \
-  show_config_gui:=false user_credential:=general
+  show_config_gui:=false \
+  user_credential:=general
 
-# 장애인 전용 슬롯 우선
+# 장애인 슬롯 우선, 한산한 맵
 ros2 launch autonomous_parking parking_sim.launch.py \
-  show_config_gui:=false user_credential:=handicapped
+  show_config_gui:=false \
+  user_credential:=handicapped \
+  map_config:=sparse
 ```
 
-YOLOv8 모델 사용:
+#### 전체 옵션 한 번에
 
 ```bash
 ros2 launch autonomous_parking parking_sim.launch.py \
-  yolo_model:=/path/to/best.pt
+  show_config_gui:=false \
+  user_credential:=general \
+  map_config:=crowded \
+  show_rqt_graph:=true
 ```
 
 ---
@@ -94,8 +132,55 @@ ros2 launch autonomous_parking parking_sim.launch.py \
 | 인자 | 기본값 | 설명 |
 |------|--------|------|
 | `user_credential` | `general` | `general` 또는 `handicapped` |
-| `yolo_model` | `""` | YOLOv8 `.pt` 경로. 비어 있으면 YAML 메타데이터 사용 |
+| `map_config` | `default` | 아래 맵 목록 참고 |
+| `yolo_model` | `""` | YOLOv8 `.pt` 경로. 비어 있으면 `models/best.pt` 자동 탐지, 없으면 YAML 점유 상태만 사용 |
 | `show_config_gui` | `true` | 실행 전 설정 GUI 표시 여부 |
+| `show_rqt_graph` | `false` | 시뮬과 함께 rqt_graph 자동 실행 여부 (5초 딜레이 후 실행) |
+
+### 맵 종류
+
+| `map_config` 값 | 설명 |
+|----------------|------|
+| `default` | 기본 (16칸 중 4칸 점유) |
+| `sparse` | 한산 (16칸 중 2칸 점유) |
+| `crowded` | 혼잡 (16칸 중 12칸 점유) |
+| `alternating` | 체커보드 패턴 (16칸 중 8칸 점유) |
+| `compact` | 소형 주차장 6칸 (12칸 중 6칸 점유) |
+| `complex` | 지하 미로형, S자+막다른 골목 (16칸 중 14칸 점유) |
+
+---
+
+## 디버깅
+
+#### 토픽 확인
+
+```bash
+ros2 topic echo /parking/target_slot   # 선택된 목표 슬롯
+ros2 topic echo /parking/slot_states   # vision_node 슬롯 상태 JSON
+ros2 topic echo /ego/cmd_vel           # 로봇 속도 명령
+ros2 topic echo /ego/odom              # 로봇 위치
+ros2 topic hz /cmd_vel                 # Nav2 제어 주기 확인
+```
+
+#### Nav2 상태 확인
+
+```bash
+ros2 lifecycle list                    # 모든 Nav2 노드 lifecycle 상태
+ros2 lifecycle get /bt_navigator       # bt_navigator 상태 (active여야 정상)
+```
+
+#### rqt 시각화
+
+```bash
+# 실행 중인 시뮬과 별도 터미널에서
+ros2 run rqt_graph rqt_graph
+```
+
+#### 프로세스 종료
+
+```bash
+pkill -f gzserver; pkill -f gzclient; pkill -f gazebo
+```
 
 ---
 
@@ -117,7 +202,6 @@ Nav2 Stack
   └─ publishes: /cmd_vel
 
 cmd_vel_relay           ← /cmd_vel → /ego/cmd_vel
-
 lidar_link_tf           ← static TF chassis→lidar_link (z=1.5m)
 
 parking_node  ──Nav2 goal──▶ bt_navigator (ENTER_LOT / OBS_DRIVE / LANE_DRIVE)
@@ -150,8 +234,8 @@ INIT → ENTER_LOT → OBS_DRIVE → OBS_WAIT
 |------|------|------|
 | `INIT` | — | 첫 odometry 수신 대기 |
 | `ENTER_LOT` | **Nav2** | 진입점 `(-10.5, 0.0)`으로 이동 |
-| `OBS_DRIVE` | **Nav2** | 관측 포인트로 이동 후 카메라 스캔 트리거 |
-| `OBS_WAIT` | — | vision/decision 결과 대기 |
+| `OBS_DRIVE` | **Nav2** | 관측 포인트로 이동 후 양쪽 카메라로 슬롯 스캔 트리거 |
+| `OBS_WAIT` | — | vision/decision 결과 대기 (10초 timeout 시 다음 관측 포인트로) |
 | `LANE_DRIVE` | **Nav2** | y=0 레인 위 목표 슬롯 x좌표까지 이동 |
 | `TURN_TO_SLOT` | 직접 | 후진 주차를 위해 슬롯 반대 방향으로 회전 |
 | `X_ALIGN` | 직접 | 슬롯 중심 x좌표 정렬 확인, 오차 초과 시 LANE_DRIVE 재시도 |
@@ -170,7 +254,11 @@ INIT → ENTER_LOT → OBS_DRIVE → OBS_WAIT
 
 ### `vision_node`
 
-관측 트리거를 받으면 슬롯 상태를 발행합니다. YOLOv8 모델이 있으면 LiDAR로 점유 여부를 갱신하고 ISA 마크를 감지하며, 모델이 없으면 `slot_metadata.yaml`의 슬롯 유형과 점유 상태를 그대로 사용합니다.
+관측 트리거를 받으면 슬롯 상태(유형·점유 여부)를 JSON으로 발행합니다.
+
+- **슬롯 유형**: 항상 `slot_metadata.yaml` 기준 (YAML 우선). YOLO ISA 마크 감지는 사용하지 않습니다.
+- **점유 판단**: `use_lidar_occupancy=false`(기본)이면 YAML 초기값 사용. `true`이면 LiDAR 거리로 실시간 판단. YOLOv8 모델이 로드된 경우 카메라로 **차량**을 감지해 점유 표시를 추가합니다.
+- **이미지 처리**: NumPy로 직접 ROS `Image` 메시지를 BGR 배열로 변환합니다.
 
 | 방향 | 토픽 | 타입 |
 |------|------|------|
@@ -182,18 +270,23 @@ INIT → ENTER_LOT → OBS_DRIVE → OBS_WAIT
 | Subscribe | `/parking/obs_trigger` | `std_msgs/Bool` |
 | Publish | `/parking/slot_states` | `std_msgs/String` JSON |
 
+| 파라미터 | 기본값 | 설명 |
+|----------|--------|------|
+| `yolo_model` | `""` | YOLOv8 `.pt` 경로 |
+| `use_lidar_occupancy` | `false` | LiDAR 기반 점유 판단 활성화 여부 |
+
 ### `decision_node`
 
-`/parking/slot_states`를 받아 사용자 자격에 맞는 빈 슬롯을 선택합니다.
+`/parking/slot_states`를 받아 사용자 자격에 맞는 빈 슬롯을 선택합니다. `/parking/obs_trigger`를 수신하면 다음 관측 사이클을 위해 선택 상태를 초기화합니다.
 
 | 방향 | 토픽 | 타입 |
 |------|------|------|
 | Subscribe | `/parking/slot_states` | `std_msgs/String` JSON |
+| Subscribe | `/parking/obs_trigger` | `std_msgs/Bool` |
 | Publish | `/parking/target_slot` | `std_msgs/String` |
 | Publish | `/parking/no_slot` | `std_msgs/Bool` |
 
 선택 순서:
-
 1. 점유 슬롯 제외
 2. `general` 사용자는 장애인 전용 슬롯 제외
 3. `handicapped` 사용자는 장애인 전용 슬롯 우선
@@ -201,39 +294,13 @@ INIT → ENTER_LOT → OBS_DRIVE → OBS_WAIT
 
 ### `cmd_vel_relay`
 
-Nav2 controller_server가 발행하는 `/cmd_vel`을 로봇이 구독하는 `/ego/cmd_vel`로 중계합니다. `PARK_REVERSE` 등 직접 제어 구간에는 Nav2 goal이 없으므로 충돌 없이 동작합니다.
-
----
-
-## 노드/토픽 시각화
-
-```bash
-source ~/IL/install/setup.bash
-ros2 run rqt_graph rqt_graph
-```
-
-![rqt graph](docs/images/rqt_graph.png)
-
-터미널에서 토픽 확인:
-
-```bash
-ros2 topic list
-ros2 topic info /parking/target_slot
-ros2 topic echo /parking/target_slot
-```
-
-Nav2 상태 확인:
-
-```bash
-ros2 lifecycle list
-ros2 topic hz /cmd_vel
-```
+Nav2 controller_server가 발행하는 `/cmd_vel`을 로봇이 구독하는 `/ego/cmd_vel`로 중계합니다.
 
 ---
 
 ## 차량 및 센서
 
-`ego_hatchback`은 `/ego/cmd_vel`을 받는 planar 이동 차량 모델입니다. `planar_move` 플러그인이 `odom → chassis` TF와 `/ego/odom`을 발행하며, `lidar_link_tf` 노드가 `chassis → lidar_link` 정적 TF를 발행합니다.
+`ego_hatchback`은 `/ego/cmd_vel`을 받는 planar 이동 차량 모델입니다. `planar_move` 플러그인이 `odom → chassis` TF와 `/ego/odom`을 발행하며, `lidar_link_tf` 노드가 `chassis → lidar_link` 정적 TF를 발행합니다. 후진 주차 단계에서는 `parking_node`가 `linear.x < 0`을 발행하고, 측면 보정은 `linear.y`(lateral)로 처리합니다.
 
 | 센서 | 위치 | 토픽 |
 |------|------|------|
@@ -247,10 +314,10 @@ ros2 topic hz /cmd_vel
 
 ## 슬롯 구성
 
-- 총 16개 슬롯: A1-A8, B1-B8
+- 총 16개 슬롯: A1-A8 (북쪽, y≈+6.25), B1-B8 (남쪽, y≈-6.25)
 - 장애인 전용: A1, A2, B1, B2
 - 일반: A3-A8, B3-B8
-- 초기 점유: A4, A7, B3, B6
+- 기본 맵 초기 점유: A4, A7, B3, B6
 
 ```text
      A1   A2   A3   A4   A5   A6   A7   A8
@@ -264,26 +331,19 @@ ros2 topic hz /cmd_vel
 
 ---
 
-## 자주 쓰는 명령
+## YOLO 학습 데이터 수집
+
+새 학습 데이터를 수집할 때는 `tools/save_ros_images_multi.py`를 사용합니다.
 
 ```bash
-cd ~/IL
-colcon build --symlink-install
-source install/setup.bash
-ros2 launch autonomous_parking parking_sim.launch.py user_credential:=general
+# 시뮬레이션 실행 상태에서 별도 터미널로
+python3 tools/save_ros_images_multi.py
+# ENTER: 세 카메라 동시 저장 / q + ENTER: 종료
 ```
 
-```bash
-ros2 topic echo /ego/cmd_vel
-ros2 topic echo /ego/odom
-ros2 topic echo /parking/target_slot
-```
+저장 경로는 스크립트 내 `save_dir` 값을 직접 수정해 사용합니다.
 
-```bash
-pkill -f gazebo
-pkill -f gzserver
-pkill -f gzclient
-```
+학습된 가중치는 `autonomous_parking/models/best.pt`에 덮어쓰면 다음 launch 시 자동으로 로드됩니다.
 
 ---
 

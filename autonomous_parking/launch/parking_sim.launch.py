@@ -10,6 +10,7 @@ from launch.actions import (
     OpaqueFunction,
     SetEnvironmentVariable,
     Shutdown,
+    TimerAction,
 )
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -372,6 +373,11 @@ def _launch_setup(context, *args, **kwargs):
     map_config = LaunchConfiguration('map_config').perform(context)
     show_config_gui = LaunchConfiguration('show_config_gui').perform(context)
 
+    if not yolo_model:
+        candidate = os.path.join(pkg_dir, 'models', 'best.pt')
+        if os.path.isfile(candidate):
+            yolo_model = candidate
+
     if _as_bool(show_config_gui):
         config = _show_config_gui(user_credential, yolo_model, map_config)
         if config['cancelled']:
@@ -394,7 +400,13 @@ def _launch_setup(context, *args, **kwargs):
 
     yolo_msg = yolo_model if yolo_model else 'YAML metadata fallback'
 
-    nav2_params = os.path.join(pkg_dir, 'config', 'nav2_params.yaml')
+    map_path = LaunchConfiguration('map').perform(context)
+    use_slam_map = bool(map_path and os.path.isfile(map_path))
+
+    if use_slam_map:
+        nav2_params = os.path.join(pkg_dir, 'config', 'nav2_params_slam.yaml')
+    else:
+        nav2_params = os.path.join(pkg_dir, 'config', 'nav2_params.yaml')
 
     # Inject occupied cars into a dynamic world file
     car_xml_blocks = []
@@ -441,7 +453,8 @@ def _launch_setup(context, *args, **kwargs):
         LogInfo(
             msg=(
                 f'Parking config: user_credential={user_credential}, '
-                f'map={map_config}, yolo_model={yolo_msg}'
+                f'map_config={map_config}, yolo_model={yolo_msg}, '
+                f'slam_map={"ON ("+map_path+")" if use_slam_map else "OFF (odom-only)"}'
             )
         ),
 
@@ -501,13 +514,56 @@ def _launch_setup(context, *args, **kwargs):
             parameters=[{
                 'use_sim_time': True,
                 'autostart': True,
-                'node_names': [
-                    'controller_server',
-                    'planner_server',
-                    'behavior_server',
-                    'bt_navigator',
-                ],
+                # map_server + amcl은 반드시 controller/planner보다 먼저 activate
+                'node_names': (
+                    ['map_server', 'amcl',
+                     'controller_server', 'planner_server',
+                     'behavior_server', 'bt_navigator']
+                    if use_slam_map else
+                    ['controller_server', 'planner_server',
+                     'behavior_server', 'bt_navigator']
+                ),
             }],
+        ),
+
+        # ── SLAM map 모드 전용 노드 ───────────────────────────────────────
+        *(
+            [
+                # map_server: 저장된 occupancy grid map 로드 → /map 발행
+                Node(
+                    package='nav2_map_server',
+                    executable='map_server',
+                    name='map_server',
+                    output='screen',
+                    parameters=[{
+                        'use_sim_time': True,
+                        'yaml_filename': map_path,
+                    }],
+                ),
+                # amcl: LiDAR + map 으로 map→odom TF 발행 (localization)
+                Node(
+                    package='nav2_amcl',
+                    executable='amcl',
+                    name='amcl',
+                    output='screen',
+                    parameters=[
+                        os.path.join(pkg_dir, 'config', 'amcl_params.yaml'),
+                    ],
+                ),
+                # slot_detector: /map 분석 → /parking/slot_states 발행
+                Node(
+                    package='autonomous_parking',
+                    executable='slot_detector',
+                    name='slot_detector',
+                    output='screen',
+                    parameters=[{
+                        'use_sim_time': True,
+                        'slot_metadata_file': slot_metadata_file,
+                        'publish_period': 2.0,
+                    }],
+                ),
+            ]
+            if use_slam_map else []
         ),
 
         # lidar_link TF: planar_move는 odom→chassis만 발행, chassis→lidar_link는 별도 필요
@@ -538,6 +594,7 @@ def _launch_setup(context, *args, **kwargs):
                 'use_sim_time': True,
                 'yolo_model': yolo_model,
                 'slot_metadata_file': slot_metadata_file,
+                'use_lidar_occupancy': False,
             }],
         ),
 
@@ -562,6 +619,7 @@ def _launch_setup(context, *args, **kwargs):
             parameters=[{
                 'use_sim_time': True,
                 'slot_metadata_file': slot_metadata_file,
+                'user_credential': user_credential,
             }],
         ),
 
@@ -572,6 +630,21 @@ def _launch_setup(context, *args, **kwargs):
             name='rviz2',
             output='screen',
             arguments=['-d', os.path.join(pkg_dir, 'config', 'parking.rviz')],
+        ),
+
+        # 5. rqt_graph — node/topic 연결 시각화 (선택)
+        *(
+            [TimerAction(
+                period=5.0,
+                actions=[Node(
+                    package='rqt_graph',
+                    executable='rqt_graph',
+                    name='rqt_graph',
+                    output='screen',
+                )],
+            )]
+            if _as_bool(LaunchConfiguration('show_rqt_graph').perform(context))
+            else []
         ),
     ]
 
@@ -604,10 +677,26 @@ def generate_launch_description():
         description='Show startup settings GUI before launching simulation',
     )
 
+    show_rqt_graph_arg = DeclareLaunchArgument(
+        'show_rqt_graph',
+        default_value='false',
+        description='Launch rqt_graph alongside the simulation',
+    )
+
+    # SLAM map 경로 (비워두면 odom 전용 모드, SLAM map 있으면 AMCL + static_layer 활성화)
+    # 사용 예: map:=$HOME/parking_map.yaml
+    map_arg = DeclareLaunchArgument(
+        'map',
+        default_value='',
+        description='SLAM으로 저장한 맵 YAML 경로 (비워두면 odom-only 모드)',
+    )
+
     return LaunchDescription([
         credential_arg,
         yolo_model_arg,
         map_config_arg,
         show_config_gui_arg,
+        show_rqt_graph_arg,
+        map_arg,
         OpaqueFunction(function=_launch_setup),
     ])

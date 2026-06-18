@@ -1,0 +1,39 @@
+amcl:
+  ros__parameters:
+    use_sim_time: true
+
+    # Frames — ego_hatchback URDF 과 일치
+    base_frame_id:   chassis
+    odom_frame_id:   odom
+    global_frame_id: map
+    scan_topic:      /ego/scan
+
+    # Particle filter
+    min_particles: 500
+    max_particles: 2000
+
+    # 오도메트리 잡음 모델
+    alpha1: 0.2   # rotation noise from rotation
+    alpha2: 0.2   # rotation noise from translation
+    alpha3: 0.2   # translation noise from translation
+    alpha4: 0.2   # translation noise from rotation
+    alpha5: 0.2   # (strafe, not used for diff-drive)
+
+    # Laser 모델
+    laser_model_type: likelihood_field
+    laser_max_range:  12.0
+    laser_min_range:  0.3
+    laser_likelihood_max_dist: 2.0
+    laser_max_beams: 60
+
+    # Update thresholds — 이동/회전 임계값 이상이면 파티클 갱신
+    update_min_d: 0.2
+    update_min_a: 0.5
+
+    # Localization 품질
+    recovery_alpha_slow: 0.001
+    recovery_alpha_fast: 0.1
+
+    # 초기 pose (맵 저장 시 로봇 위치와 일치하도록 수동 설정 필요)
+    # RViz 의 "2D Pose Estimate" 버튼으로 덮어쓸 수 있음
+    set_initial_pose: false

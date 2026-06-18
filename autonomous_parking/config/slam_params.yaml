@@ -1,0 +1,36 @@
+slam_toolbox:
+  ros__parameters:
+    use_sim_time: true
+
+    # Frames — ego_hatchback URDF / planar_move plugin 과 일치
+    odom_frame:  odom
+    map_frame:   map
+    base_frame:  chassis     # ego_hatchback 루트 링크
+    scan_topic:  /ego/scan
+
+    use_map_saver: true
+    mode: mapping
+
+    # Map update
+    transform_publish_period: 0.02
+    map_update_interval: 2.0
+    resolution: 0.05          # 5 cm/cell — 주차장 슬롯(2.8 m) = 56 cells
+    max_laser_range: 12.0
+    min_laser_range: 0.3
+
+    # Scan matching
+    use_scan_matching:   true
+    use_scan_barycenter: true
+    minimum_travel_distance: 0.3
+    minimum_travel_heading: 0.3
+
+    # Loop closure
+    do_loop_closing:              true
+    loop_search_maximum_distance: 4.0
+    loop_match_minimum_response_coarse:  0.35
+    loop_match_minimum_response_fine:    0.45
+
+    # 주차장은 직선 통로가 많아 correlation 기반 매칭이 잘 동작함
+    correlation_search_space_dimension: 0.5
+    correlation_search_space_resolution: 0.01
+    correlation_search_space_smear_deviation: 0.1

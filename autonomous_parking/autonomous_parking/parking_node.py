@@ -4,16 +4,12 @@
 State machine:
   INIT         → 첫 odometry 대기
   ENTER_LOT    → 주차장 진입점(-10.5, 0.0)으로 이동
-  OBS_DRIVE    → 관측 포인트로 이동 후 vision_node scan trigger
-  OBS_WAIT     → decision_node 목표 slot 대기
+  SLOT_WAIT    → vision_node 실시간 슬롯 상태 기반 decision_node 결과 대기
   LANE_DRIVE   → y=0 차선을 따라 slot x 위치로 이동
   TURN_TO_SLOT → slot 방향(북/남)으로 회전
   X_ALIGN      → 회전 후 slot x 중심 정렬
   PARK_REVERSE → slot으로 후진; 깊이+ROI 조건 또는 장애물 감지 시 정지
   DONE         → 위치 유지
-
-발행 topic:
-  /parking/obs_trigger  (Bool)   - 각 관측점에서 vision_node scan 실행
 
 구독 topic:
   /parking/target_slot  (String) - decision_node가 선택한 slot ID
@@ -33,7 +29,7 @@ from geometry_msgs.msg import Twist, Pose, PoseStamped
 from nav_msgs.msg import Odometry
 from nav2_msgs.action import NavigateToPose
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool, String
+from std_msgs.msg import Bool, Float32, String
 from visualization_msgs.msg import Marker
 from ament_index_python.packages import get_package_share_directory
 
@@ -74,9 +70,14 @@ class ParkingNode(Node):
     REAR_EMRG_DIST     = 0.3   # 비상 후방 감지 거리 (m)
     SIDE_STOP_DIST     = 0.3   # 측면 비상 장애물 감지 거리 (m)
     X_ALIGN_TOL        = 0.60  # LANE_DRIVE 이후 허용 x 정렬 오차 (m)
+    LANE_OBSTACLE_DIST     = 5.0  # LANE_DRIVE 전방 장애물 감지 거리 (m)
+    # chassis_collision x half = 2.1m → LiDAR가 자기 차체 전면(2.09m)을 감지
+    # 2.15m 이하는 자차 차체 → 무시
+    LANE_OBSTACLE_MIN_DIST = 2.15
     STOPPER_ZONE_MARGIN = 0.08 # 접촉 지점 근처에서만 LiDAR 완료 판정 허용 (m)
 
-    OBS_WAIT_TIMEOUT = 10.0   # slot 선택 대기 timeout (초)
+    SLOT_WAIT_TIMEOUT = 10.0  # slot 선택 대기 timeout (초)
+    LANE_CENTER_Y    = 0.0    # y=0 차선 중심
 
     def __init__(self):
         super().__init__('parking_node')
@@ -90,14 +91,6 @@ class ParkingNode(Node):
             data = yaml.safe_load(f)
         self.slots = {s['id']: s for s in data['slots']}
 
-        _default_obs = [
-            {'id': 'obs_1', 'x': -5.0, 'y': 0.0},
-            {'id': 'obs_2', 'x':  5.0, 'y': 0.0},
-        ]
-        self.obs_points = [
-            {'id': p['id'], 'x': p['x'], 'y': p['y']}
-            for p in data.get('observation_points', _default_obs)
-        ]
         _entry = data.get('entry_point', {'x': -10.5, 'y': 0.0})
         self._entry_x = float(_entry['x'])
         self._entry_y = float(_entry.get('y', 0.0))
@@ -115,8 +108,7 @@ class ParkingNode(Node):
         self.state = 'INIT'
         self.target_slot = None
         self.slot_target_yaw = 0.0
-        self.obs_idx = 0          # OBS_POINTS 인덱스
-        self.obs_wait_start = None
+        self._slot_wait_start = None
         self.received_target = False
         self._last_cmd = (0.0, 0.0, 0.0)
         self._lane_drive_early_exit = False  # 조기 완료 플래그
@@ -124,6 +116,7 @@ class ParkingNode(Node):
         self._adj_right_free = False   # 인접 슬롯 빈칸: 높은 x (동쪽)
         self._lane_drive_offset = 0.0  # 스테이징 x 오프셋 (인접 빈칸 활용)
         self._vision_occupancy = {}    # vision_node의 최신 점유 상태 {id: bool}
+        self._avoid_committed_lat: float = 0.0  # 장애물 회피 방향 고정 (0=미설정)
 
         # Nav2 ActionClient
         self._nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
@@ -134,7 +127,6 @@ class ParkingNode(Node):
 
         # Publisher
         self.cmd_pub = self.create_publisher(Twist, '/ego/cmd_vel', 10)
-        self.obs_trigger_pub = self.create_publisher(Bool, '/parking/obs_trigger', 10)
         self._result_pub = self.create_publisher(String, '/parking/result', 10)
         self._target_marker_pub = self.create_publisher(Marker, '/parking/target_marker', 10)
         self._park_start_time = None
@@ -154,10 +146,16 @@ class ParkingNode(Node):
         else:
             self._spawn_client  = None
             self._delete_client = None
-            self.get_logger().warn('gazebo_msgs 없음 — slot highlight 비활성화')
+            self.get_logger().warning('gazebo_msgs 없음 — slot highlight 비활성화')
 
         self._stuck_last_pos = (self.x, self.y)
         self._stuck_since = self.get_clock().now()
+
+        # 레인 감지 (vision_node 발행)
+        self._lane_offset_px: float = 0.0   # 양수=우측 치우침
+        self._lane_valid: bool = False
+        self.create_subscription(Float32, '/parking/lane_offset', self._lane_offset_cb, 10)
+        self.create_subscription(Bool,    '/parking/in_lane',     self._lane_valid_cb,  10)
 
         self.declare_parameter('user_credential', 'general')
         self.credential = self.get_parameter('user_credential').value.lower()
@@ -179,6 +177,12 @@ class ParkingNode(Node):
         self.angle_min = msg.angle_min
         self.angle_inc = msg.angle_increment
 
+    def _lane_offset_cb(self, msg: Float32):
+        self._lane_offset_px = msg.data
+
+    def _lane_valid_cb(self, msg: Bool):
+        self._lane_valid = msg.data
+
     def _slot_states_cb(self, msg):
         try:
             self._vision_occupancy = {
@@ -190,7 +194,7 @@ class ParkingNode(Node):
     # LANE_DRIVE 이후에는 이미 주행 중인 slot을 덮어쓰지 않도록
     # decision_node의 target slot을 수신할 수 있는 state 목록
     _RECEPTIVE_STATES = frozenset({
-        'INIT', 'ENTER_LOT', 'OBS_DRIVE', 'OBS_WAIT'
+        'INIT', 'ENTER_LOT', 'SLOT_WAIT'
     })
 
     def _target_cb(self, msg):
@@ -205,27 +209,6 @@ class ParkingNode(Node):
             return
         self.get_logger().info(f'decision_node 선택 slot: {slot_id}')
         self._set_target(self.slots[slot_id])
-
-        # OBS_WAIT 상태에서만 중간 obs 경유 여부를 판단한다.
-        # OBS_DRIVE 중에는 현재 nav goal(이전 obs 포인트 도착)을 완료시키고
-        # 그 후 OBS_WAIT에서 다시 판단하도록 received_target만 True로 세운다.
-        if self.state == 'OBS_WAIT':
-            target_x = self.target_slot['center_x']
-            next_idx = self.obs_idx + 1
-            if next_idx < len(self.obs_points):
-                next_obs_x = self.obs_points[next_idx].get('x', 0.0)
-                if self.x < next_obs_x < target_x:
-                    nid = self.obs_points[next_idx]['id']
-                    self.get_logger().info(
-                        f'target {slot_id} (x={target_x:.1f}) 도달 전 '
-                        f'{nid} (x={next_obs_x:.1f}) 경유 필요 — obs_idx {self.obs_idx}→{next_idx}'
-                    )
-                    self.obs_idx = next_idx
-                    self.received_target = False
-                    self._reset_nav_state()
-                    self.state = 'OBS_DRIVE'
-                    return
-
         self.received_target = True
 
     def _no_slot_cb(self, msg):
@@ -340,6 +323,53 @@ class ParkingNode(Node):
         """slot 안쪽에 진입한 뒤에만 측면 장애물 판정을 허용."""
         return self._stopper_check_enabled()
 
+    def _front_obstacle_dist(self) -> float:
+        """LANE_DRIVE 전방 ±10° 범위에서 LANE_OBSTACLE_MIN_DIST 이상 최소 거리 (m).
+
+        LANE_OBSTACLE_MIN_DIST 미만은 자차 차체·방지턱·입구 구조물 → 무시.
+        """
+        min_d = float('inf')
+        for deg in range(-10, 11, 2):
+            d = self._lidar_range(math.radians(deg))
+            if self.LANE_OBSTACLE_MIN_DIST <= d < min_d:
+                min_d = d
+        return min_d
+
+    def _lane_avoid_lat(self) -> float:
+        """전방 장애물을 피하기 위한 lateral 속도 방향 결정.
+
+        +y(좌)·-y(우) 쪽 25°~70° 범위 최소 LiDAR 거리 비교.
+        차선 경계(y=±3m) 초과 시 해당 방향 차단.
+        회피 불가(양방향 모두 막힘)이면 0.0 반환.
+        """
+        # 좌(+y), 우(-y) 각각 최솟값
+        left_d = float('inf')
+        for deg in range(25, 71, 15):
+            d = self._lidar_range(math.radians(deg))
+            if d < left_d:
+                left_d = d
+
+        right_d = float('inf')
+        for deg in range(-25, -71, -15):
+            d = self._lidar_range(math.radians(deg))
+            if d < right_d:
+                right_d = d
+
+        _SIDE_CLEAR_MIN = 2.5   # 최소 측면 여유 거리 (m)
+        _LANE_BOUND = 3.0        # 차선 경계 y (m)
+
+        can_left  = left_d  >= _SIDE_CLEAR_MIN and self.y <  _LANE_BOUND
+        can_right = right_d >= _SIDE_CLEAR_MIN and self.y > -_LANE_BOUND
+
+        if can_left and can_right:
+            # 양방향 모두 가능하면 더 넓은 쪽
+            return 0.5 if left_d >= right_d else -0.5
+        if can_left:
+            return 0.5
+        if can_right:
+            return -0.5
+        return 0.0   # 회피 불가
+
     def _rear_emergency(self):
         """후방에 REAR_EMRG_DIST 이하의 예상치 못한 장애물이 있으면 True."""
         for deg in range(-6, 7, 2):
@@ -350,7 +380,7 @@ class ParkingNode(Node):
     def _sides_clear(self):
         """후진 주차 중 양 측면에 SIDE_STOP_DIST 이하 장애물이 없으면 True.
 
-        차가 남향(-π/2)일 때 slot 좌우는 동/서 방향(로봇 frame ±90°).
+        Row A(남향)·Row B(북향) 모두 slot 좌우는 로봇 frame ±90° 방향.
         실제 측면 방향 감지를 위해 ±80-100° 범위를 사용한다.
         """
         for deg in range(80, 101, 5):
@@ -466,18 +496,13 @@ class ParkingNode(Node):
                 f" ({sx:.1f},{sy:.1f}) dist={dist:.2f}m"
             )
 
-        self.get_logger().info(
+        self.get_logger().debug(
             f"[{self.state}] "
             f"pos=({self.x:.2f},{self.y:.2f}) yaw={math.degrees(self.yaw):.1f}deg "
             f"cmd=lin:{lin:.2f} lat:{lat:.2f} ang:{ang:.2f} "
             f"lidar F:{fwd:.2f} L:{left:.2f} R:{right:.2f} B:{rear:.2f}"
             + target_info
         )
-
-    def _fire_obs_trigger(self):
-        msg = Bool()
-        msg.data = True
-        self.obs_trigger_pub.publish(msg)
 
     # ── State machine ──────────────────────────────────────────────────────
 
@@ -486,8 +511,8 @@ class ParkingNode(Node):
             return
 
         # 멈춤 감지: Nav2 제어 상태 및 대기 상태는 제외
-        if self.state not in ('INIT', 'OBS_WAIT', 'DONE',
-                              'ENTER_LOT', 'OBS_DRIVE', 'LANE_DRIVE'):
+        if self.state not in ('INIT', 'SLOT_WAIT', 'DONE',
+                              'ENTER_LOT', 'LANE_DRIVE'):
             if math.hypot(self.x - self._stuck_last_pos[0],
                         self.y - self._stuck_last_pos[1]) > 0.05:
                 self._stuck_last_pos = (self.x, self.y)
@@ -520,48 +545,23 @@ class ParkingNode(Node):
             self._stuck_since = self.get_clock().now()
 
         # ── ENTER_LOT ─────────────────────────────────────────────────────
+        # Nav2 없이 직접 전진 — 진입로는 직선 1.5m이므로 cmd_vel만으로 충분
         elif self.state == 'ENTER_LOT':
-            if not self._nav_goal_sent:
-                self._send_nav_goal(self._entry_x, self._entry_y)
-            elif self._nav_goal_done:
-                if self._nav_goal_succeeded:
-                    self.get_logger().info(
-                        f'ENTER_LOT 완료 — pos=({self.x:.2f},{self.y:.2f})'
-                    )
-                    self._reset_nav_state()
-                    self.obs_idx = 0
-                    self.state = 'OBS_DRIVE'
-                else:
-                    self.get_logger().warn('ENTER_LOT Nav2 실패 — 재시도')
-                    self._reset_nav_state()
+            if self.x >= self._entry_x - 0.3:
+                self._pub(0.0, 0.0)
+                self.get_logger().info(
+                    f'ENTER_LOT 완료 — pos=({self.x:.2f},{self.y:.2f})'
+                )
+                self._slot_wait_start = self.get_clock().now()
+                self.received_target = False
+                self.state = 'SLOT_WAIT'
+            else:
+                self._pub(self.LANE_SPEED * 0.5, 0.0)
 
-        # ── OBS_DRIVE ─────────────────────────────────────────────────────
-        # 양쪽 카메라가 슬롯 열을 커버하므로 관측 yaw 회전 없이 바로 스캔한다.
-        elif self.state == 'OBS_DRIVE':
-            obs = self.obs_points[self.obs_idx]
-            if not self._nav_goal_sent:
-                self._send_nav_goal(obs['x'], obs['y'])
-            elif self._nav_goal_done:
-                if self._nav_goal_succeeded:
-                    self._reset_nav_state()
-                    self._pub(0.0, 0.0)
-                    self.get_logger().info(
-                        f"OBS_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                        "— vision scan trigger"
-                    )
-                    self._fire_obs_trigger()
-                    self.obs_wait_start = self.get_clock().now()
-                    self.received_target = False
-                    self.state = 'OBS_WAIT'
-                else:
-                    self.get_logger().warn(
-                        f'OBS {obs["id"]} Nav2 실패 — 재시도'
-                    )
-                    self._reset_nav_state()
-
-        # ── OBS_WAIT ──────────────────────────────────────────────────────
-        # decision_node의 slot 선택 결과 대기.
-        elif self.state == 'OBS_WAIT':
+        # ── SLOT_WAIT ─────────────────────────────────────────────────────
+        # vision_node가 1초마다 슬롯 상태를 발행하면 decision_node가 자동으로
+        # target_slot을 선택해 보내므로 여기서는 그 결과만 기다린다.
+        elif self.state == 'SLOT_WAIT':
             self._pub(0.0, 0.0)
 
             if self.received_target:
@@ -570,58 +570,83 @@ class ParkingNode(Node):
                 self._stuck_since = self.get_clock().now()
                 return
 
-            elapsed = (self.get_clock().now() - self.obs_wait_start).nanoseconds / 1e9
-            if elapsed > self.OBS_WAIT_TIMEOUT:
-                self.get_logger().warn(
-                    f'{self.obs_points[self.obs_idx]["id"]} timeout — 다음 관측 포인트로 이동'
-                )
-                self.obs_idx += 1
-                if self.obs_idx >= len(self.obs_points):
-                    self.get_logger().error('모든 관측 포인트 소진 — DONE')
-                    self.state = 'DONE'
-                else:
-                    self.state = 'OBS_DRIVE'
+            elapsed = (self.get_clock().now() - self._slot_wait_start).nanoseconds / 1e9
+            if elapsed > self.SLOT_WAIT_TIMEOUT:
+                self.get_logger().error('슬롯 대기 timeout — DONE')
+                self._publish_result(False, '슬롯 대기 timeout')
+                self.state = 'DONE'
 
         # ── LANE_DRIVE ────────────────────────────────────────────────────
-        # Nav2로 스테이징 x 위치(y=0 레인)까지 이동.
-        # 인접 빈 슬롯이 있으면 staging_x를 해당 방향으로 오프셋해 호 주차 준비.
+        # y=0 레인을 따라 스테이징 x까지 직접 cmd_vel로 전진.
+        # planar_move 플러그인의 linear.y로 y 드리프트 보정.
+        # Nav2 플래너에 의존하지 않으므로 costmap 장애물과 무관하게 동작.
         elif self.state == 'LANE_DRIVE':
             sx = self.target_slot['center_x']
             staging_x = sx + self._lane_drive_offset
 
-            # Nav2 완료 전이라도 스테이징 포인트에 충분히 가까우면 TURN으로 전환
-            if abs(self.x - staging_x) < self.X_ALIGN_TOL and abs(self.y) < 0.6:
-                self._cancel_nav_goal()
-                self._reset_nav_state()
+            if self.x >= staging_x - self.X_ALIGN_TOL:
                 self._pub(0.0, 0.0)
                 self.get_logger().info(
-                    f"LANE_DRIVE 조기 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                    f"staging_err={self.x - staging_x:.3f}m → TURN_TO_SLOT"
+                    f"LANE_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
+                    f"staging_x={staging_x:.2f} → TURN_TO_SLOT"
                 )
-                self._lane_drive_early_exit = True  # X_ALIGN 건너뜀 플래그
+                self._lane_drive_early_exit = True
                 self.state = 'TURN_TO_SLOT'
                 self._stuck_last_pos = (self.x, self.y)
                 self._stuck_since = self.get_clock().now()
-                return
-            if not self._nav_goal_sent:
-                self._send_nav_goal(staging_x, 0.0)
-            elif self._nav_goal_done:
-                if self._nav_goal_succeeded:
-                    self._reset_nav_state()
-                    self._pub(0.0, 0.0)
-                    self.get_logger().info(
-                        f"LANE_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
-                        f"staging_x={staging_x:.2f}"
-                    )
-                    # 스테이징 오프셋 사용 시 X_ALIGN x 체크 건너뜀
-                    if self._lane_drive_offset != 0.0:
-                        self._lane_drive_early_exit = True
-                    self.state = 'TURN_TO_SLOT'
-                    self._stuck_last_pos = (self.x, self.y)
-                    self._stuck_since = self.get_clock().now()
+            else:
+                # 전방 장애물 감지 — 좌우 여유 확인 후 회피 또는 대기
+                fwd_d = self._front_obstacle_dist()
+                if fwd_d < self.LANE_OBSTACLE_DIST:
+                    # 방향을 최초 한 번만 결정 — 매 틱 재계산 시 좌우 진동 발생
+                    if self._avoid_committed_lat == 0.0:
+                        self._avoid_committed_lat = self._lane_avoid_lat()
+
+                    avoid_lat = self._avoid_committed_lat
+
+                    # 차선 경계 도달 시 반대 방향으로 전환 (한 번만 flip)
+                    _LANE_BOUND = 3.2
+                    if avoid_lat > 0 and self.y >= _LANE_BOUND:
+                        self._avoid_committed_lat = -0.5
+                        avoid_lat = -0.5
+                    elif avoid_lat < 0 and self.y <= -_LANE_BOUND:
+                        self._avoid_committed_lat = 0.5
+                        avoid_lat = 0.5
+
+                    if avoid_lat != 0.0:
+                        # 3m 이내: 전진 없이 순수 횡방향 이동으로 장애물 옆으로 빠짐
+                        # 3m 이상: 느린 전진 + 횡방향 병행
+                        avoid_fwd = 0.0 if fwd_d < 3.0 else max(0.1, (fwd_d - 3.0) * 0.1)
+                        self.get_logger().info(
+                            f'LANE_DRIVE 장애물 회피: {"좌" if avoid_lat > 0 else "우"} '
+                            f'fwd={fwd_d:.2f}m y={self.y:.2f} fwd_spd={avoid_fwd:.2f}'
+                        )
+                        self._pub(avoid_fwd, 0.0, avoid_lat)
+                    else:
+                        self._pub(0.0, 0.0)
+                        self.get_logger().warn(
+                            f'LANE_DRIVE 장애물 — 회피 불가, 대기 중... dist={fwd_d:.2f}m'
+                        )
+                    return
                 else:
-                    self.get_logger().warn('LANE_DRIVE Nav2 실패 — 재시도')
-                    self._reset_nav_state()
+                    self._avoid_committed_lat = 0.0  # 장애물 통과 후 방향 리셋
+
+                x_remaining = staging_x - self.x
+                speed = min(self.LANE_SPEED, max(0.3, x_remaining * 0.5))
+
+                if self._lane_valid:
+                    # 카메라 레인 오프셋으로 보정 (1px ≈ 0.3cm, 640px 기준)
+                    # offset_px 양수 = 오른쪽 치우침 → 왼쪽(y+)으로 보정
+                    lat = max(-0.4, min(0.4, self._lane_offset_px / 320.0 * 0.4))
+                    self.get_logger().debug(
+                        f'LANE_DRIVE 레인보정: offset={self._lane_offset_px:+.1f}px '
+                        f'→ lat={lat:+.3f}'
+                    )
+                else:
+                    # 레인 미감지 시 odometry y_err로 fallback
+                    lat = max(-0.4, min(0.4, 1.5 * (0.0 - self.y)))
+
+                self._pub(speed, 0.0, lat)
 
         # ── TURN_TO_SLOT ──────────────────────────────────────────────────
         elif self.state == 'TURN_TO_SLOT':
@@ -667,7 +692,7 @@ class ParkingNode(Node):
                 self._stuck_since = self.get_clock().now()
             else:
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"X_ALIGN 오차 큼 — x_err={x_err:.3f}m, LANE_DRIVE 재시도"
                 )
                 self.state = 'LANE_DRIVE'
@@ -720,9 +745,9 @@ class ParkingNode(Node):
                 return
             elif contact_y_ok and not in_roi:
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
-                    f"방지턱 접촉 y에 도달했으나 x가 슬롯 범위 초과 — "
-                    f"pos=({self.x:.2f},{self.y:.2f}) x_err={self.x - sx:.3f}m — 정지"
+                self.get_logger().warning(
+                    f"방지턱 접촉 y에 도달했으나 ROI 밖 — pos=({self.x:.2f},{self.y:.2f}) "
+                    f"x_err={self.x - sx:.3f}m — 정지"
                 )
                 self._highlight_slot(self.target_slot, color='blue')
                 self.state = 'DONE'
@@ -731,7 +756,7 @@ class ParkingNode(Node):
             # 비상 후방 장애물 감지 (방지턱이 아닌 예상치 못한 장애물)
             if self._rear_emergency():
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"비상: 후방 장애물 {rear_dist:.2f}m — 정지"
                 )
                 self.state = 'DONE'
@@ -740,7 +765,7 @@ class ParkingNode(Node):
             # 측면 충돌 방지 (인접 주차 차량)
             if side_enabled and not sides_now:
                 self._pub(0.0, 0.0)
-                self.get_logger().warn(
+                self.get_logger().warning(
                     f"측면 장애물 — L={left_dist:.2f}m R={right_dist:.2f}m — slot 포기"
                 )
                 self.slots[self.target_slot['id']]['occupied'] = True
@@ -830,14 +855,16 @@ class ParkingNode(Node):
     def _replan(self):
         """측면 충돌 포기 후 로컬 YAML 기반으로 대체 slot 선택."""
         self._cancel_nav_goal()
+        empty = [s for s in self.slots.values() if not s['occupied']]
         if self.credential == 'handicapped':
-            candidates = [s for s in self.slots.values() if not s['occupied']]
+            candidates = empty
+            candidates.sort(key=lambda s: (
+                0 if s['type'] == 'handicapped' else 1,
+                abs(s['center_x'] - self._entry_x),
+            ))
         else:
-            candidates = [
-                s for s in self.slots.values()
-                if not s['occupied'] and s['type'] == 'general'
-            ]
-        candidates.sort(key=lambda s: abs(s['center_x'] - self._entry_x))
+            candidates = [s for s in empty if s['type'] == 'general']
+            candidates.sort(key=lambda s: abs(s['center_x'] - self._entry_x))
         if candidates:
             self._set_target(candidates[0])
             self.state = 'LANE_DRIVE'
