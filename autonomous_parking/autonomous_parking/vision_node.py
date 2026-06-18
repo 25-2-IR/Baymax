@@ -148,6 +148,8 @@ class VisionNode(Node):
         self.lane_offset_pub = self.create_publisher(Float32, '/parking/lane_offset', 10)
         self.lane_valid_pub  = self.create_publisher(Bool,    '/parking/in_lane', 10)
         self._slot_id_map = {sid: i for i, sid in enumerate(sorted(self.slots.keys()))}
+        self._parking_done = False
+        self.create_subscription(String, '/parking/result', self._result_cb, 10)
         self.create_timer(0.02, self._tick)
         # 레인 감지는 카메라 프레임마다 실행 (슬롯 1초 주기와 분리)
         self.create_timer(0.1, self._tick_lane)
@@ -173,7 +175,25 @@ class VisionNode(Node):
         self.robot_yaw = math.atan2(siny, cosy)
         self.odom_ok = True
 
+    def _result_cb(self, msg):
+        if self._parking_done:
+            return
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        self._parking_done = True
+        sep = '=' * 52
+        self.get_logger().info(sep)
+        self.get_logger().info('  [vision_node] 주차 완료 — 발행 중단')
+        occupied = [sid for sid, s in self.slots.items() if s.get('occupied')]
+        self.get_logger().info(f'  점유 슬롯: {sorted(occupied)}')
+        self.get_logger().info(f'  결과: {data}')
+        self.get_logger().info(sep)
+
     def _tick(self):
+        if self._parking_done:
+            return
         now = self.get_clock().now().nanoseconds / 1e9
 
         # 1초마다 자동 발행 (YAML·YOLO 공통)
@@ -555,6 +575,8 @@ class VisionNode(Node):
 
     def _tick_lane(self):
         """10 Hz로 전방 카메라 레인 감지 실행 후 결과 발행."""
+        if self._parking_done:
+            return
         msg_img = self.images.get('front')
         if msg_img is None:
             return

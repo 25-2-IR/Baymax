@@ -42,6 +42,7 @@ class DecisionNode(Node):
         self.published = False    # 세션당 한 번만 publish
 
         self.create_subscription(String, '/parking/slot_states', self._states_cb, 10)
+        self.create_subscription(String, '/parking/result', self._result_cb, 10)
 
         self.pub_target = self.create_publisher(String, '/parking/target_slot', 10)
         self.pub_no_slot = self.create_publisher(Bool, '/parking/no_slot', 10)
@@ -108,6 +109,19 @@ class DecisionNode(Node):
         msg.data = best['id']
         self.pub_target.publish(msg)
         self.published = True
+
+    def _result_cb(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except Exception:
+            return
+        sep = '=' * 52
+        self.get_logger().info(sep)
+        self.get_logger().info('  [decision_node] 주차 완료 — 발행 중단')
+        self.get_logger().info(f"  슬롯  : {data.get('slot_id', '?')}")
+        self.get_logger().info(f"  성공  : {data.get('success', '?')}")
+        self.get_logger().info(f"  소요  : {data.get('elapsed_sec', '?')} s")
+        self.get_logger().info(sep)
 
 
 def main(args=None):

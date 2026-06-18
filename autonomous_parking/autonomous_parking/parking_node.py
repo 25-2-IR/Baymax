@@ -177,6 +177,8 @@ class ParkingNode(Node):
         self.declare_parameter('user_credential', 'general')
         self.credential = self.get_parameter('user_credential').value.lower()
 
+        self._parking_done = False
+
         self.create_timer(0.05, self._tick)
         self.create_timer(0.5, self._log_status)   # 2 Hz 상태 로그
         self.get_logger().info('Parking node 시작')
@@ -471,13 +473,21 @@ class ParkingNode(Node):
     def _complete_parking(self, reason):
         sx = self.target_slot['center_x']
         rear_dist = self._lidar_range(math.pi)
+        elapsed = 0.0
+        if self._park_start_time:
+            elapsed = (self.get_clock().now() - self._park_start_time).nanoseconds / 1e9
         self._pub(0.0, 0.0)
-        self.get_logger().info(
-            f"주차 완료: {self.target_slot['id']} [{reason}] "
-            f"pos=({self.x:.2f},{self.y:.2f}) "
-            f"x_err={self.x - sx:.3f}m "
-            f"rear={rear_dist:.2f}m"
-        )
+        self._parking_done = True
+        sep = '=' * 52
+        self.get_logger().info(sep)
+        self.get_logger().info('  [parking_node] 주차 완료')
+        self.get_logger().info(f"  슬롯  : {self.target_slot['id']}")
+        self.get_logger().info(f'  이유  : {reason}')
+        self.get_logger().info(f'  위치  : x={self.x:.3f}  y={self.y:.3f}')
+        self.get_logger().info(f'  x오차 : {self.x - sx:+.3f} m')
+        self.get_logger().info(f'  후방  : {rear_dist:.2f} m')
+        self.get_logger().info(f'  소요  : {elapsed:.1f} s')
+        self.get_logger().info(sep)
         self._highlight_slot(self.target_slot, color='blue')
         self._publish_target_marker(self.target_slot, 'blue')
         self._publish_result(True, reason)
@@ -547,7 +557,7 @@ class ParkingNode(Node):
             )
 
     def _log_status(self):
-        if not self.odom_ok:
+        if self._parking_done or not self.odom_ok:
             return
         fwd  = self._lidar_range(0.0)
         left = self._lidar_range(math.pi / 2)
@@ -580,7 +590,7 @@ class ParkingNode(Node):
     # ── State machine ──────────────────────────────────────────────────────
 
     def _tick(self):
-        if not self.odom_ok:
+        if self._parking_done or not self.odom_ok:
             return
 
         # 멈춤 감지: Nav2 제어 상태 및 대기 상태는 제외
