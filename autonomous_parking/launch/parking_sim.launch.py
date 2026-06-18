@@ -574,15 +574,6 @@ def _launch_setup(context, *args, **kwargs):
             arguments=['0', '0', '1.5', '0', '0', '0', 'chassis', 'lidar_link'],
         ),
 
-        # cmd_vel_relay: Nav2 /cmd_vel → /ego/cmd_vel
-        Node(
-            package='autonomous_parking',
-            executable='cmd_vel_relay',
-            name='cmd_vel_relay',
-            output='screen',
-            parameters=[{'use_sim_time': True}],
-        ),
-
         # ── Parking stack ─────────────────────────────────────────────────
         # 1. Vision node — camera + YOLO (falls back to YAML if no model)
         Node(

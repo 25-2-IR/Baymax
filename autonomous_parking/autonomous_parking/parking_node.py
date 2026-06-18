@@ -63,7 +63,6 @@ class ParkingNode(Node):
 
     PARK_SPEED = 0.35   # 후진 주차 속도 (m/s)
     LANE_SPEED = 1.5    # 레인 주행 속도 (m/s)
-
     # 후방 LiDAR는 차체 중심 높이에서 벽/방지턱을 일찍 볼 수 있으므로
     # 단독 완료 조건으로 쓰지 않고, 접촉 y 근처에서만 보조 확인에 사용한다.
     STOPPER_LIDAR_DIST = 2.12  # 방지턱 근접 판정 거리 (m)
@@ -105,6 +104,13 @@ class ParkingNode(Node):
         self.ranges = None
         self.angle_min = -math.pi
         self.angle_inc = 2 * math.pi / 360
+        # 전면 범퍼 LiDAR (x=+2.0, z=0.5, ±30°, 0.15~4.0m)
+        self.front_ranges = None
+        self.front_angle_min = -0.5236
+        self.front_angle_inc = math.radians(1.0)
+        # 좌측 LiDAR (y=+0.9, ±60°) / 우측 LiDAR (y=-0.9, ±60°)
+        self.left_ranges  = None
+        self.right_ranges = None
 
         # 상태 변수
         self.state = 'INIT'
@@ -124,6 +130,7 @@ class ParkingNode(Node):
         self._last_avoid_log: tuple = ()        # 중복 로그 억제용 (dir, fwd, y)
         self._last_avoid_log_time = None        # 마지막 회피 로그 시각 (3s 강제출력용)
         self._lane_avoid_total_since = None     # 누적 회피 시작 (리셋 없음, 20s 한계)
+        self._post_avoid_end = None             # 회피 후 y보정 유예 종료 시각 (3s)
 
         # Nav2 ActionClient
         self._nav_client = ActionClient(self, NavigateToPose, 'navigate_to_pose')
@@ -141,6 +148,9 @@ class ParkingNode(Node):
         # Subscriber
         self.create_subscription(Odometry, '/ego/odom', self._odom_cb, 10)
         self.create_subscription(LaserScan, '/ego/scan', self._scan_cb, 10)
+        self.create_subscription(LaserScan, '/ego/scan_front', self._front_scan_cb, 10)
+        self.create_subscription(LaserScan, '/ego/scan_left',  self._left_scan_cb,  10)
+        self.create_subscription(LaserScan, '/ego/scan_right', self._right_scan_cb, 10)
         self.create_subscription(String, '/parking/slot_states', self._slot_states_cb, 10)
         self.create_subscription(String, '/parking/target_slot', self._target_cb, 10)
         self.create_subscription(Bool, '/parking/no_slot', self._no_slot_cb, 10)
@@ -183,6 +193,17 @@ class ParkingNode(Node):
         self.ranges = list(msg.ranges)
         self.angle_min = msg.angle_min
         self.angle_inc = msg.angle_increment
+
+    def _front_scan_cb(self, msg):
+        self.front_ranges = list(msg.ranges)
+        self.front_angle_min = msg.angle_min
+        self.front_angle_inc = msg.angle_increment
+
+    def _left_scan_cb(self, msg):
+        self.left_ranges = list(msg.ranges)
+
+    def _right_scan_cb(self, msg):
+        self.right_ranges = list(msg.ranges)
 
     def _lane_offset_cb(self, msg: Float32):
         self._lane_offset_px = msg.data
@@ -289,6 +310,31 @@ class ParkingNode(Node):
         r = self.ranges[idx]
         return float('inf') if (math.isnan(r) or math.isinf(r)) else r
 
+    def _side_min_dist(self, side: str) -> float:
+        """측면 LiDAR 최솟값 (m). side='left'|'right'. 센서 없으면 inf."""
+        ranges = self.left_ranges if side == 'left' else self.right_ranges
+        if not ranges:
+            return float('inf')
+        min_d = float('inf')
+        for r in ranges:
+            if not (math.isnan(r) or math.isinf(r)) and r < min_d:
+                min_d = r
+        return min_d
+
+    def _front_bumper_min_dist(self) -> float:
+        """전면 범퍼 LiDAR(x=+2.0)의 전방 ±30° 최솟값 반환.
+
+        반환값은 센서 기준 거리(m). 메인 LiDAR 등가값으로 변환하려면 +2.0 하면 됨.
+        센서가 없거나 모든 레이가 inf면 inf 반환.
+        """
+        if not self.front_ranges:
+            return float('inf')
+        min_d = float('inf')
+        for r in self.front_ranges:
+            if not (math.isnan(r) or math.isinf(r)) and r < min_d:
+                min_d = r
+        return min_d
+
     def _stopper_reached(self):
         """후방 LiDAR가 접촉 거리에서 방지턱을 감지하면 True."""
         for deg in range(-6, 7, 2):
@@ -331,36 +377,49 @@ class ParkingNode(Node):
         return self._stopper_check_enabled()
 
     def _front_obstacle_dist(self) -> float:
-        """LANE_DRIVE 전방 ±10° 범위에서 LANE_OBSTACLE_MIN_DIST 이상 최소 거리 (m).
+        """LANE_DRIVE 전방 장애물까지의 거리 (m), chassis 중심 기준.
 
-        LANE_OBSTACLE_MIN_DIST 미만은 자차 차체·방지턱·입구 구조물 → 무시.
+        루프 LiDAR(x=0): ±10°, LANE_OBSTACLE_MIN_DIST 이상 필터 (자차 차체 제거).
+        전면 범퍼 LiDAR(x=+2.0): ±30°, 최솟값 + 2.0 m 으로 chassis 기준 환산.
+        둘 중 더 가까운 값을 반환 → 범퍼 사각지대 보완.
         """
-        min_d = float('inf')
+        # 루프 LiDAR (chassis 중심 기준)
+        roof_min = float('inf')
         for deg in range(-10, 11, 2):
             d = self._lidar_range(math.radians(deg))
-            if self.LANE_OBSTACLE_MIN_DIST <= d < min_d:
-                min_d = d
-        return min_d
+            if self.LANE_OBSTACLE_MIN_DIST <= d < roof_min:
+                roof_min = d
+
+        # 전면 범퍼 LiDAR → chassis 기준 환산 (+2.0 m)
+        bumper_raw = self._front_bumper_min_dist()
+        bumper_equiv = bumper_raw + 2.0 if bumper_raw < float('inf') else float('inf')
+
+        return min(roof_min, bumper_equiv)
 
     def _lane_avoid_lat(self) -> float:
         """전방 장애물을 피하기 위한 lateral 속도 방향 결정.
 
-        +y(좌)·-y(우) 쪽 25°~70° 범위 최소 LiDAR 거리 비교.
-        차선 경계(y=±3m) 초과 시 해당 방향 차단.
+        측면 LiDAR(scan_left/right)가 있으면 우선 사용.
+        없으면 루프 LiDAR 25°~70° 각도로 fallback.
+        차선 경계(y=±4.5m) 초과 시 해당 방향 차단.
         회피 불가(양방향 모두 막힘)이면 0.0 반환.
         """
-        # 좌(+y), 우(-y) 각각 최솟값
-        left_d = float('inf')
-        for deg in range(25, 71, 15):
-            d = self._lidar_range(math.radians(deg))
-            if d < left_d:
-                left_d = d
+        # 측면 LiDAR 직교 거리 (있으면 우선)
+        left_d  = self._side_min_dist('left')
+        right_d = self._side_min_dist('right')
 
-        right_d = float('inf')
-        for deg in range(-25, -71, -15):
-            d = self._lidar_range(math.radians(deg))
-            if d < right_d:
-                right_d = d
+        # 측면 LiDAR가 없을 때 루프 LiDAR 25~70° fallback
+        if left_d == float('inf'):
+            for deg in range(25, 71, 15):
+                d = self._lidar_range(math.radians(deg))
+                if d < left_d:
+                    left_d = d
+
+        if right_d == float('inf'):
+            for deg in range(-25, -71, -15):
+                d = self._lidar_range(math.radians(deg))
+                if d < right_d:
+                    right_d = d
 
         _SIDE_CLEAR_MIN = 2.0   # 최소 측면 여유 거리 (m)
         _LANE_BOUND = 4.5        # 차선 경계 y (m) — 슬롯 y=6.25, 여기까지는 주행 가능
@@ -473,12 +532,19 @@ class ParkingNode(Node):
         self._highlight_name = None
 
     def _pub(self, lin, ang, lat=0.0):
+        # Ackermann drive: linear.y 불가 (비홀로노믹 제약)
+        # lat 파라미터는 호환성을 위해 남겨두지만 무시된다
         t = Twist()
         t.linear.x = float(lin)
-        t.linear.y = float(lat)
+        t.linear.y = 0.0
         t.angular.z = float(ang)
         self.cmd_pub.publish(t)
         self._last_cmd = (lin, lat, ang)
+        # [DEBUG_DRIVE] 임시 로그 — 구동 확인 후 삭제
+        if abs(lin) > 0.01:
+            self.get_logger().info(
+                f'[DBG] cmd_vel lin={lin:.2f} ang={ang:.3f} pos=({self.x:.2f},{self.y:.2f}) state={self.state}'
+            )
 
     def _log_status(self):
         if not self.odom_ok:
@@ -583,14 +649,13 @@ class ParkingNode(Node):
                 self.state = 'DONE'
 
         # ── LANE_DRIVE ────────────────────────────────────────────────────
-        # y=0 레인을 따라 스테이징 x까지 직접 cmd_vel로 전진.
-        # planar_move 플러그인의 linear.y로 y 드리프트 보정.
-        # Nav2 플래너에 의존하지 않으므로 costmap 장애물과 무관하게 동작.
+        # y=0 레인을 따라 staging_x 근처까지 전진한다.
+        # diff_drive 차량이므로 슬롯 방향 전환은 다음 단계에서 제자리 회전한다.
         elif self.state == 'LANE_DRIVE':
             sx = self.target_slot['center_x']
             staging_x = sx + self._lane_drive_offset
 
-            if self.x >= staging_x - self.X_ALIGN_TOL:
+            if self.x >= staging_x:
                 self._pub(0.0, 0.0)
                 self.get_logger().info(
                     f"LANE_DRIVE 완료 — pos=({self.x:.2f},{self.y:.2f}) "
@@ -602,31 +667,26 @@ class ParkingNode(Node):
                 self._stuck_last_pos = (self.x, self.y)
                 self._stuck_since = self.get_clock().now()
             else:
-                # 전방 장애물 감지 — 좌우 여유 확인 후 회피 또는 대기
+                # 전방 장애물 감지 — angular.z 조향으로 회피
                 fwd_d = self._front_obstacle_dist()
                 if fwd_d < self.LANE_OBSTACLE_DIST:
-                    # 누적 타이머: 처음 막힌 순간부터 카운트 (개별 사이클 리셋과 별개)
                     if self._lane_avoid_total_since is None:
                         self._lane_avoid_total_since = self.get_clock().now()
 
-                    # 방향을 최초 한 번만 결정 — 매 틱 재계산 시 좌우 진동 발생
+                    # 최초 한 번 방향 결정 (_avoid_committed_lat를 방향 부호 저장에 재사용)
                     if self._avoid_committed_lat == 0.0:
-                        self._avoid_committed_lat = self._lane_avoid_lat()
+                        lat_dir = self._lane_avoid_lat()  # ±1.2 or 0
+                        self._avoid_committed_lat = lat_dir
                         self._lane_avoid_since = self.get_clock().now()
 
-                    # 회피 타임아웃: 8초 이상 전방 통과 못 하면
-                    #   1차: 반대 방향으로 재시도 (flip)
-                    #   2차: SLOT_WAIT으로 슬롯 재선택
                     _now = self.get_clock().now()
-                    # 누적 타이머 (사이클 리셋 없음) — 20s 초과 시 강제 SLOT_WAIT
                     _total_elapsed = (
                         (_now - self._lane_avoid_total_since).nanoseconds / 1e9
                         if self._lane_avoid_total_since else 0.0
                     )
                     if _total_elapsed > 20.0:
                         self.get_logger().warn(
-                            f'LANE_DRIVE 회피 누적 타임아웃 ({_total_elapsed:.1f}s) — '
-                            f'fwd={fwd_d:.2f}m y={self.y:.2f}, 슬롯 재선택'
+                            f'LANE_DRIVE 회피 누적 타임아웃 ({_total_elapsed:.1f}s) — 슬롯 재선택'
                         )
                         self._pub(0.0, 0.0)
                         self._avoid_committed_lat = 0.0
@@ -641,12 +701,9 @@ class ParkingNode(Node):
                         return
 
                     if self._lane_avoid_since is not None:
-                        elapsed = (
-                            _now - self._lane_avoid_since
-                        ).nanoseconds / 1e9
+                        elapsed = (_now - self._lane_avoid_since).nanoseconds / 1e9
                         if elapsed > 8.0:
                             if not self._avoid_flip_tried:
-                                # 1차 타임아웃 — 반대 방향으로 flip 후 재시도
                                 flipped = -self._avoid_committed_lat if self._avoid_committed_lat != 0.0 else 1.2
                                 self.get_logger().warn(
                                     f'LANE_DRIVE 회피 타임아웃 ({elapsed:.1f}s) — '
@@ -658,10 +715,8 @@ class ParkingNode(Node):
                                 self._last_avoid_log = ()
                                 self._last_avoid_log_time = None
                             else:
-                                # 2차 타임아웃 — 슬롯 재선택
                                 self.get_logger().warn(
-                                    f'LANE_DRIVE 회피 2차 타임아웃 ({elapsed:.1f}s) — '
-                                    f'fwd={fwd_d:.2f}m, 슬롯 재선택'
+                                    f'LANE_DRIVE 회피 2차 타임아웃 — 슬롯 재선택'
                                 )
                                 self._pub(0.0, 0.0)
                                 self._avoid_committed_lat = 0.0
@@ -675,37 +730,48 @@ class ParkingNode(Node):
                                 self._stuck_since = self.get_clock().now()
                             return
 
-                    avoid_lat = self._avoid_committed_lat
+                    avoid_dir = self._avoid_committed_lat  # 양수=좌, 음수=우
 
-                    # 차선 경계 도달 시 반대 방향으로 전환 (한 번만 flip)
-                    _LANE_BOUND = 4.5
-                    if avoid_lat > 0 and self.y >= _LANE_BOUND:
+                    # 측면 공간 재확인 (Ackermann 아크 회피 중 막힐 수 있음)
+                    _ls = self._side_min_dist('left')
+                    _rs = self._side_min_dist('right')
+                    _SIDE_REEVAL = 1.5
+                    if avoid_dir > 0 and _ls < _SIDE_REEVAL and _rs >= _SIDE_REEVAL:
+                        self.get_logger().info(f'좌측 막힘(left={_ls:.2f}m) → 우측으로 전환')
                         self._avoid_committed_lat = -1.2
-                        avoid_lat = -1.2
-                    elif avoid_lat < 0 and self.y <= -_LANE_BOUND:
+                        avoid_dir = -1.2
+                    elif avoid_dir < 0 and _rs < _SIDE_REEVAL and _ls >= _SIDE_REEVAL:
+                        self.get_logger().info(f'우측 막힘(right={_rs:.2f}m) → 좌측으로 전환')
                         self._avoid_committed_lat = 1.2
-                        avoid_lat = 1.2
+                        avoid_dir = 1.2
 
-                    if avoid_lat != 0.0:
-                        # 회피 중 전진 금지 — 앞범퍼(+2.1m)가 LiDAR보다 2.1m 앞에 있으므로
-                        # 전진하면 감지 거리보다 2.1m 먼저 충돌함
+                    # angular.z로 조향 (반경 ≈ LANE_SPEED/avoid_ang)
+                    # 범퍼 거리에 따라 전진 속도 조절
+                    _bd = self._front_bumper_min_dist()
+                    if _bd < 0.5:
                         avoid_fwd = 0.0
-                        _dir = '좌' if avoid_lat > 0 else '우'
-                        _log_key = (_dir, round(fwd_d, 1), round(self.y, 1))
-                        # 값이 달라지거나 3초마다 강제 출력
+                    elif _bd < 1.5:
+                        avoid_fwd = 0.1 * (_bd - 0.5)
+                    else:
+                        avoid_fwd = self.LANE_SPEED * 0.4
+
+                    if avoid_dir != 0.0:
+                        # 회피 각속도: 양수=좌 조향, 음수=우 조향
+                        avoid_ang = math.copysign(0.3, avoid_dir)
+                        _dir = '좌' if avoid_dir > 0 else '우'
+                        _log_key = (_dir, round(fwd_d, 1))
                         _force_log = (
                             self._last_avoid_log_time is None or
                             (_now - self._last_avoid_log_time).nanoseconds / 1e9 >= 3.0
                         )
                         if _log_key != self._last_avoid_log or _force_log:
                             self.get_logger().info(
-                                f'LANE_DRIVE 장애물 회피: {_dir} '
-                                f'fwd={fwd_d:.2f}m y={self.y:.2f} '
-                                f'(누적={_total_elapsed:.0f}s)'
+                                f'LANE_DRIVE 회피: {_dir} fwd={fwd_d:.2f}m '
+                                f'ang={avoid_ang:.2f} y={self.y:.2f} (누적={_total_elapsed:.0f}s)'
                             )
                             self._last_avoid_log = _log_key
                             self._last_avoid_log_time = _now
-                        self._pub(avoid_fwd, 0.0, avoid_lat)
+                        self._pub(avoid_fwd, avoid_ang)
                     else:
                         self._pub(0.0, 0.0)
                         self.get_logger().warn(
@@ -713,50 +779,63 @@ class ParkingNode(Node):
                         )
                     return
                 else:
-                    # 회피 중이면 fwd가 (감지거리 + 히스테리시스) 이상 될 때만 해제
-                    # — 조금 뚫렸다고 바로 리셋하면 y보정으로 원위치 → 재감지 진동 발생
                     clear_thresh = self.LANE_OBSTACLE_DIST + (
                         self.LANE_AVOID_HYST if self._avoid_committed_lat != 0.0 else 0.0
                     )
-                    if fwd_d >= clear_thresh:
+                    if fwd_d >= clear_thresh and self._avoid_committed_lat != 0.0:
+                        self.get_logger().info(
+                            f'LANE_DRIVE 장애물 통과 — fwd={fwd_d:.2f}m y={self.y:.2f}'
+                        )
                         self._avoid_committed_lat = 0.0
                         self._lane_avoid_since = None
-                        self._lane_avoid_total_since = None  # 장애물 완전 통과 시 누적 초기화
+                        self._lane_avoid_total_since = None
                         self._last_avoid_log_time = None
 
                 x_remaining = staging_x - self.x
                 speed = min(self.LANE_SPEED, max(0.3, x_remaining * 0.5))
 
+                # y보정을 angular.z 조향으로 수행 (Stanley controller 간이 버전)
+                # cross-track error + heading error 동시 보정
+                y_err = 0.0 - self.y          # 레인 중심(y=0) 대비 횡방향 오차
+                head_err = angle_diff(0.0, self.yaw)  # 동쪽(yaw=0) 대비 헤딩 오차
                 if self._lane_valid:
-                    # 카메라 레인 오프셋으로 보정 (1px ≈ 0.3cm, 640px 기준)
-                    # offset_px 양수 = 오른쪽 치우침 → 왼쪽(y+)으로 보정
-                    lat = max(-0.4, min(0.4, self._lane_offset_px / 320.0 * 0.4))
-                    self.get_logger().debug(
-                        f'LANE_DRIVE 레인보정: offset={self._lane_offset_px:+.1f}px '
-                        f'→ lat={lat:+.3f}'
-                    )
-                else:
-                    # 레인 미감지 시 odometry y_err로 fallback
-                    lat = max(-0.4, min(0.4, 1.5 * (0.0 - self.y)))
-
-                self._pub(speed, 0.0, lat)
+                    # 카메라 레인 오프셋도 반영 (offset_px 양수 = 우측 치우침 → y+ 필요)
+                    cam_corr = self._lane_offset_px / 320.0 * 0.15
+                    y_err += cam_corr
+                ang = max(-0.35, min(0.35, 0.8 * y_err + 0.6 * head_err))
+                # [DEBUG_DRIVE] 임시 로그
+                self.get_logger().info(
+                    f'[DBG] LANE_DRIVE fwd={fwd_d:.2f}m spd={speed:.2f} x_rem={x_remaining:.2f}'
+                )
+                self._pub(speed, ang)
 
         # ── TURN_TO_SLOT ──────────────────────────────────────────────────
+        # diff_drive는 제자리 회전이 가능하므로 x/y 위치를 유지하며 방향만 맞춘다.
         elif self.state == 'TURN_TO_SLOT':
             err = angle_diff(self.slot_target_yaw, self.yaw)
-            if abs(err) < 0.05:
+            if abs(err) < 0.12:
                 self._pub(0.0, 0.0)
                 self.get_logger().info(
                     f"TURN 완료 — yaw={math.degrees(self.yaw):.1f}deg "
                     f"target={math.degrees(self.slot_target_yaw):.1f}deg "
-                    f"err={math.degrees(err):.1f}deg "
                     f"pos=({self.x:.2f},{self.y:.2f})"
                 )
                 self.state = 'X_ALIGN'
                 self._stuck_last_pos = (self.x, self.y)
                 self._stuck_since = self.get_clock().now()
             else:
-                ang = max(-1.2, min(1.2, 2.5 * err))
+                # 회전 중 전방 원시 LiDAR (LANE_OBSTACLE_MIN_DIST 필터 없음)
+                raw_fwd = float('inf')
+                for _deg in range(-15, 16, 3):
+                    _d = self._lidar_range(math.radians(_deg))
+                    if not (math.isnan(_d) or math.isinf(_d)) and _d < raw_fwd:
+                        raw_fwd = _d
+                if raw_fwd < 2.5:
+                    self._pub(0.0, 0.0)
+                    return
+                # 오버슈트 방지: err에 비례한 속도 제한 (감속 접근)
+                ang_speed = min(0.45, 1.0 * abs(err))
+                ang = math.copysign(ang_speed, err)
                 self._pub(0.0, ang)
 
         # ── X_ALIGN ───────────────────────────────────────────────────────
@@ -767,8 +846,9 @@ class ParkingNode(Node):
             x_err = sx - self.x
             yaw_err = angle_diff(self.slot_target_yaw, self.yaw)
 
-            if abs(yaw_err) > 0.08:
-                ang = max(-0.8, min(0.8, 2.0 * yaw_err))
+            if abs(yaw_err) > 0.12:
+                ang_speed = min(0.35, 0.8 * abs(yaw_err))
+                ang = math.copysign(ang_speed, yaw_err)
                 self._pub(0.0, ang)
                 return
 
@@ -865,20 +945,21 @@ class ParkingNode(Node):
                 self._replan()
                 return
 
-            # 후진 중 yaw 고정 + lateral로 x 오차 보정.
-            # 인접 빈 슬롯이 있으면 해당 방향으로 보정 폭을 넓혀 호 주차 가능.
+            # Ackermann 후진 중 yaw 고정 + angular.z로 x 오차 보정.
+            # 후진 시 조향 방향이 전진 때와 반전되므로 x_err 부호 역전 주의.
+            # A-row(북쪽, yaw=+90°): x_err>0 → ang>0(좌조향)으로 +x 드리프트
+            # B-row(남쪽, yaw=-90°): x_err>0 → ang<0(우조향)으로 +x 드리프트
             x_err = sx - self.x
             yaw_err = angle_diff(self.slot_target_yaw, self.yaw)
-            lat_sign = 1.0 if row == 'A' else -1.0
-            adj_free = self._adj_right_free or self._adj_left_free
-            lat_cap = 0.20 if adj_free else 0.12
-            ang_cap = 0.40 if adj_free else 0.25
-            lat_correction = max(-lat_cap, min(lat_cap, lat_sign * 0.5 * x_err))
-            ang_correction = max(-ang_cap, min(ang_cap, 2.0 * yaw_err))
+            x_ang_sign = -1.0 if row == 'A' else 1.0
+            # yaw 오차가 클 때만 빠르게 보정, 작을 때는 x 오차 중심으로 부드럽게
+            ang_yaw = max(-0.20, min(0.20, 0.8 * yaw_err))
+            ang_x_corr = max(-0.08, min(0.08, x_ang_sign * 0.15 * x_err))
+            ang_correction = max(-0.25, min(0.25, ang_yaw + ang_x_corr))
             speed = min(self.PARK_SPEED, max(0.08, 0.8 * y_remaining))
-            if abs(yaw_err) >= 0.12:
+            if abs(yaw_err) >= 0.15:
                 speed *= 0.5
-            self._pub(-speed, ang_correction, lat_correction)
+            self._pub(-speed, ang_correction)
 
         # ── DONE ──────────────────────────────────────────────────────────
         elif self.state == 'DONE':
