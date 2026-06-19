@@ -89,7 +89,7 @@ class SlotDetectorNode(Node):
             f'SlotDetector 시작 — {len(self.slots)}개 슬롯, /map 대기 중'
         )
 
-    # ── Callbacks ─────────────────────────────────────────────────────────
+    # 콜백
 
     def _map_cb(self, msg: OccupancyGrid):
         self.map_msg = msg
@@ -110,7 +110,7 @@ class SlotDetectorNode(Node):
         if self.map_msg is not None:
             self._run_detection()
 
-    # ── TF 보정 ───────────────────────────────────────────────────────────
+    # TF 보정
 
     def _odom_to_map(self, ox: float, oy: float):
         """odom 프레임 좌표를 map 프레임으로 변환.
@@ -132,7 +132,7 @@ class SlotDetectorNode(Node):
         except Exception:
             return ox, oy  # TF 없으면 identity 가정
 
-    # ── 그리드 샘플링 ──────────────────────────────────────────────────────
+    # 그리드 샘플링
 
     def _world_to_grid(self, wx: float, wy: float):
         """map 프레임 좌표 → OccupancyGrid 픽셀 (col, row). 범위 밖이면 None."""
@@ -214,7 +214,7 @@ class SlotDetectorNode(Node):
         )
         return is_occ
 
-    # ── 탐지 실행 ──────────────────────────────────────────────────────────
+    # 탐지 실행
 
     def _run_detection(self):
         if self.map_msg is None:

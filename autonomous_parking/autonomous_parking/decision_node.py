@@ -39,7 +39,7 @@ class DecisionNode(Node):
         self.get_logger().info(f'사용자 자격: {self.credential}')
 
         self.slot_states = {}
-        self.published = False    # 세션당 한 번만 publish
+        self.published = False    # 세션당 한 번만 발행
 
         self.create_subscription(String, '/parking/slot_states', self._states_cb, 10)
         self.create_subscription(String, '/parking/result', self._result_cb, 10)
@@ -49,7 +49,7 @@ class DecisionNode(Node):
 
         self.get_logger().info('Decision node 준비 — slot states 대기 중')
 
-    # ── 콜백 함수 ─────────────────────────────────────────────────────────
+    # 콜백 함수
 
     def _states_cb(self, msg):
         if self.published:
@@ -67,7 +67,7 @@ class DecisionNode(Node):
         )
         self._select_and_publish()
 
-    # ── 의사 결정 로직 ─────────────────────────────────────────────────────
+    # 의사 결정 로직
 
     def _select_and_publish(self):
         # 1단계: 빈 슬롯만 선택

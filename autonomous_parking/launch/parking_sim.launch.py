@@ -89,7 +89,7 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
         print(f'[parking_sim] tkinter를 사용할 수 없어 설정 GUI를 건너뜁니다: {exc}')
         return config
 
-    # ── 색상 팔레트 ───────────────────────────────────────────────────────
+    # 색상 팔레트
     C = {
         'header_bg':   '#0f172a',   # 짙은 남색
         'header_fg':   '#f8fafc',   # 거의 흰색
@@ -139,7 +139,7 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
     yolo_var = tk.StringVar(value=config['yolo_model'])
     map_var = tk.StringVar(value=config['map_config'])
 
-    # ── 헤더 배너 ─────────────────────────────────────────────────────────
+    # 헤더 배너
     header = tk.Frame(root, bg=C['header_bg'], padx=24, pady=20)
     header.pack(fill='x')
     tk.Label(
@@ -151,10 +151,10 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
         bg=C['header_bg'], fg=C['sub_fg'], anchor='w',
     ).pack(fill='x', pady=(4, 0))
 
-    # ── 구분선 ────────────────────────────────────────────────────────────
+    # 구분선
     tk.Frame(root, bg=C['accent'], height=3).pack(fill='x')
 
-    # ── 콘텐츠 영역 ───────────────────────────────────────────────────────
+    # 콘텐츠 영역
     body = tk.Frame(root, bg=C['body_bg'], padx=24, pady=20)
     body.pack(fill='both')
 
@@ -164,7 +164,7 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
         bg=C['body_bg'], fg=C['muted'], anchor='w',
     ).pack(fill='x', pady=(0, 8))
 
-    # ── 라디오 카드 빌더 ──────────────────────────────────────────────────
+    # 라디오 카드 빌더
     def make_radio_card(parent, value, title, desc):
         def refresh_border(v=None):
             sel = credential_var.get() == value
@@ -226,10 +226,10 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
         '빈 장애인 전용 슬롯을 먼저 선택하고, 없으면 일반 슬롯을 이용합니다.',
     )
 
-    # ── 구분선 ────────────────────────────────────────────────────────────
+    # 구분선
     tk.Frame(body, bg=C['card_border'], height=1).pack(fill='x', pady=(8, 16))
 
-    # ── 맵 선택 ───────────────────────────────────────────────────────────
+    # 맵 선택
     tk.Label(
         body, text='주차장 맵', font=F['section'],
         bg=C['body_bg'], fg=C['muted'], anchor='w',
@@ -274,7 +274,7 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
     for choice in _MAP_CHOICES:
         make_map_radio(body, choice, _MAP_LABELS[choice])
 
-    # ── YOLO 모델 경로 ────────────────────────────────────────────────────
+    # YOLO 모델 경로
     tk.Label(
         body, text='YOLOv8 모델 경로', font=F['label'],
         bg=C['body_bg'], fg=C['muted'], anchor='w',
@@ -314,7 +314,7 @@ def _show_config_gui(default_credential, default_yolo_model, default_map_config)
         font=F['radio_sub'], bg=C['body_bg'], fg=C['muted'], anchor='w',
     ).pack(fill='x', pady=(6, 0))
 
-    # ── 하단 버튼 행 ──────────────────────────────────────────────────────
+    # 하단 버튼 행
     tk.Frame(root, bg=C['card_border'], height=1).pack(fill='x')
 
     btn_row = tk.Frame(root, bg=C['body_bg'], padx=24, pady=16)
@@ -408,7 +408,7 @@ def _launch_setup(context, *args, **kwargs):
     else:
         nav2_params = os.path.join(pkg_dir, 'config', 'nav2_params.yaml')
 
-    # Inject occupied cars into a dynamic world file
+    # 점유 차량을 동적 world 파일에 삽입
     car_xml_blocks = []
     try:
         with open(slot_metadata_file, 'r') as f:
@@ -458,7 +458,7 @@ def _launch_setup(context, *args, **kwargs):
             )
         ),
 
-        # Gazebo model & resource paths
+        # Gazebo 모델·리소스 경로
         SetEnvironmentVariable(
             'GAZEBO_MODEL_PATH',
             _env_path('GAZEBO_MODEL_PATH', gazebo_model_path, models_path),
@@ -468,7 +468,7 @@ def _launch_setup(context, *args, **kwargs):
             _env_path('GAZEBO_RESOURCE_PATH', gazebo_resource_path, pkg_dir),
         ),
 
-        # Gazebo with parking lot world (ego_hatchback included in world)
+        # Gazebo 실행 (ego_hatchback은 world 파일에 포함)
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(
                 os.path.join(gazebo_ros_dir, 'launch', 'gazebo.launch.py')
@@ -476,8 +476,7 @@ def _launch_setup(context, *args, **kwargs):
             launch_arguments={'world': world_file}.items(),
         ),
 
-        # ── Nav2 stack ────────────────────────────────────────────────────
-        # controller → /cmd_vel → cmd_vel_relay → /ego/cmd_vel
+        # Nav2 스택
         Node(
             package='nav2_controller',
             executable='controller_server',
@@ -526,7 +525,7 @@ def _launch_setup(context, *args, **kwargs):
             }],
         ),
 
-        # ── SLAM map 모드 전용 노드 ───────────────────────────────────────
+        # SLAM 맵 모드 전용 노드
         *(
             [
                 # map_server: 저장된 occupancy grid map 로드 → /map 발행
@@ -574,8 +573,8 @@ def _launch_setup(context, *args, **kwargs):
             arguments=['0', '0', '1.5', '0', '0', '0', 'chassis', 'lidar_link'],
         ),
 
-        # ── Parking stack ─────────────────────────────────────────────────
-        # 1. Vision node — camera + YOLO (falls back to YAML if no model)
+        # 주차 스택
+        # 1. Vision node — 카메라 + YOLO (모델 없으면 YAML 사용)
         Node(
             package='autonomous_parking',
             executable='vision_node',
@@ -589,7 +588,7 @@ def _launch_setup(context, *args, **kwargs):
             }],
         ),
 
-        # 2. Decision node — credential-based slot selection
+        # 2. Decision node — 자격 기반 슬롯 선택
         Node(
             package='autonomous_parking',
             executable='decision_node',
@@ -601,7 +600,7 @@ def _launch_setup(context, *args, **kwargs):
             }],
         ),
 
-        # 3. Parking controller — Nav2 goal + direct control for parking
+        # 3. Parking node — Nav2 + 직접 주차 제어
         Node(
             package='autonomous_parking',
             executable='parking_node',
@@ -614,7 +613,7 @@ def _launch_setup(context, *args, **kwargs):
             }],
         ),
 
-        # 4. RViz2 — slot marker + LiDAR + path visualization
+        # 4. RViz2 — 슬롯 마커, LiDAR, 경로 시각화
         Node(
             package='rviz2',
             executable='rviz2',
@@ -623,7 +622,7 @@ def _launch_setup(context, *args, **kwargs):
             arguments=['-d', os.path.join(pkg_dir, 'config', 'parking.rviz')],
         ),
 
-        # 5. rqt_graph — node/topic 연결 시각화 (선택)
+        # 5. rqt_graph 시각화 (선택)
         *(
             [TimerAction(
                 period=5.0,
@@ -641,21 +640,21 @@ def _launch_setup(context, *args, **kwargs):
 
 
 def generate_launch_description():
-    # user_credential: 'general' (default) or 'handicapped'
+    # 사용자 자격: 'general'(기본) 또는 'handicapped'
     credential_arg = DeclareLaunchArgument(
         'user_credential',
         default_value='general',
         description='User parking credential: general | handicapped',
     )
 
-    # Optional YOLOv8 model path (leave empty to use YAML ground truth)
+    # YOLOv8 모델 경로 (비워두면 YAML 사용)
     yolo_model_arg = DeclareLaunchArgument(
         'yolo_model',
         default_value='',
         description='Path to YOLOv8 .pt model file (empty = yaml fallback)',
     )
 
-    # Map configuration: default | sparse | crowded
+    # 맵 설정
     map_config_arg = DeclareLaunchArgument(
         'map_config',
         default_value='default',

@@ -25,18 +25,18 @@ except ImportError as e:
 
 OCCUPANCY_MARGIN = 0.8  # m — 슬롯 중심까지 거리에서 차감하는 hit 판정 여유
 _N_LIDAR_RAYS  = 7     # 슬롯 너비 방향으로 샘플링할 ray 수
-_HIT_RATIO     = 0.35  # 이 비율 이상이 hit이면 점유로 판정
+_HIT_RATIO     = 0.35  # 이 비율 이상이면 점유로 판정
 _VOTE_WINDOW    = 5    # 시간 평활화: 최근 N 프레임 투표
 _VOTE_THRESHOLD = 0.5  # 과반 이상이면 점유로 확정
 # 이 거리(m) 초과인 슬롯은 LiDAR 점유 판정 스킵 — 원거리에서는 벽/장애물이
-# 슬롯 ray를 모두 차단해 false positive가 발생하므로
+# 슬롯 ray를 모두 차단해 오탐이 발생하므로
 _MAX_LIDAR_SLOT_DIST = 10.0
 # YOLO 슬롯 매칭 거리 범위 — 너무 가까우면 투영 오차 + 인접 차량 오매칭,
 # 너무 멀면 카메라 해상도 부족
-_MIN_YOLO_SLOT_DIST = 4.0   # m 이하는 close-range false positive 가능성 높음
+_MIN_YOLO_SLOT_DIST = 4.0   # m 이하는 근거리 오탐 가능성 높음
 _MAX_YOLO_SLOT_DIST = 25.0  # m 초과는 픽셀 크기가 너무 작아 신뢰도 낮음
 
-# ── 레인 감지 파라미터 ─────────────────────────────────────────────────────
+# 레인 감지 파라미터
 # 전방 카메라 이미지에서 ROI로 잘라낼 세로 범위 (비율, 0.0=상단 / 1.0=하단)
 _LANE_ROI_TOP    = 0.55   # 상단 55%는 하늘/주차장 상부 → 제외
 _LANE_ROI_BOTTOM = 0.85   # 하단 85% 아래는 차체 후드 → 제외
@@ -50,11 +50,8 @@ _LANE_MAX_GAP    = 20     # 최대 선분 간격 (px)
 _LANE_SLOPE_MIN  = 0.25
 _LANE_SLOPE_MAX  = 3.0
 
-# Camera parameters from ego_hatchback/model.sdf
-# pos_robot: (x, y, z) in robot/chassis frame
-# cam_yaw: camera yaw relative to robot (front=0, left=+90°, right=-90°)
-# pitch: downward tilt (rad)
-# hfov: horizontal field of view (rad)
+# ego_hatchback 카메라 파라미터 (model.sdf 기준)
+# pos_robot: 로봇 frame 위치(x,y,z) / cam_yaw: 카메라 yaw / pitch: 하향 기울기(rad) / hfov: 수평 화각(rad)
 _CAM_CFG = {
     'front': {
         'pos_robot': (2.0, 0.0, 1.0),
@@ -206,7 +203,7 @@ class VisionNode(Node):
 
         available = [k for k, v in self.images.items() if v is not None]
 
-        # YOLO가 있으면 1차, LiDAR는 보조(OR-only)
+        # YOLO가 있으면 1차, LiDAR는 보조
         # YOLO가 없으면 LiDAR가 단독 1차 (기존 동작 유지)
         yolo_ran = False
         if self.model is not None and available:
@@ -359,7 +356,7 @@ class VisionNode(Node):
                     cx = float((box.xyxy[0][0] + box.xyxy[0][2]) / 2.0)
                     cy = float((box.xyxy[0][1] + box.xyxy[0][3]) / 2.0)
 
-                    if cls == 0:  # ISA mark — 타입은 YAML 메타데이터 사용
+                    if cls == 0:  # ISA 마크 — 타입은 YAML 메타데이터 사용
                         self.get_logger().debug(
                             f'ISA mark 스킵 (YAML 타입 우선): camera={key}, conf={conf:.2f}'
                         )
@@ -506,7 +503,7 @@ class VisionNode(Node):
 
         self.marker_pub.publish(array)
 
-    # ── 레인 감지 ─────────────────────────────────────────────────────────
+    # 레인 감지
 
     def _detect_lane_offset(self, img_bgr) -> tuple[bool, float]:
         """전방 카메라로 레인 중심 오프셋 계산.

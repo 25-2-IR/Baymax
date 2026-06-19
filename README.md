@@ -1,8 +1,17 @@
 # ROS 2 기반 자율 주차 시스템
 
-**2391007 인공지능학과 김민정 · 2391017 인공지능학과 이윤지**
+## 프로젝트 정보
 
-주차 슬롯 유형(일반/장애인 전용) 분류와 사용자 자격 기반 필터링을 자율 주행·주차 파이프라인에 통합한 ROS 2 시뮬레이션 프로젝트입니다.
+| 항목 | 내용 |
+|------|------|
+| 팀명 | Baymax |
+| 팀원 | 2391007 인공지능학과 김민정, 2391017 인공지능학과 이윤지 |
+| 간단한 프로젝트 설명 | 주차 슬롯 유형(일반/장애인 전용) 분류와 사용자 자격 기반 필터링을 자율 주행 및 주차 파이프라인에 통합한 ROS 2 시뮬레이션 프로젝트 |
+| 역할 분담 | 김민정: YOLOv8 기반 차량 감지/점유 판단 및 학습 데이터 관리, 문서 정리 / 이윤지: ROS 2-Gazebo-Nav2 연동, 주차 상태 머신 및 launch 구성, 시뮬레이션 환경 구축 |
+| AI 사용 여부 및 사용 내용 | 사용함. YOLOv8을 활용해 카메라 이미지에서 차량을 감지하고 슬롯 점유 여부를 판단했으며, ChatGPT를 README 정리와 코드 점검 보조에 사용 |
+| 참고한 자료 링크 | [ROS 2 Humble Docs](https://docs.ros.org/en/humble/), [Navigation2 Docs](https://docs.nav2.org/), [Gazebo Classic Tutorials](https://classic.gazebosim.org/tutorials), [Ultralytics YOLO Docs](https://docs.ultralytics.com/) |
+| 유튜브 링크 |  |
+| 깃허브 링크 | [26-1-IR/Baymax-IR](https://github.com/26-1-IR/Baymax-IR) |
 
 ---
 

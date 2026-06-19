@@ -4,7 +4,7 @@ from setuptools import find_packages, setup
 
 
 def get_files_recursively(directory):
-    """Recursively get all files in a directory."""
+    """디렉터리 내 모든 파일 재귀적으로 수집."""
     files = []
     if os.path.isdir(directory):
         for root, dirs, filenames in os.walk(directory):
@@ -15,7 +15,7 @@ def get_files_recursively(directory):
 
 package_name = 'autonomous_parking'
 
-# Collect all files from directories
+# 디렉터리 파일 수집
 model_files = get_files_recursively('models')
 media_files = get_files_recursively('media')
 
@@ -52,7 +52,7 @@ if urdf_files:
 
 # model 파일들
 if model_files:
-    # Group files by their directory structure
+    # 디렉터리 구조별로 그룹화
     model_dirs = {}
     for fpath in model_files:
         dpath = os.path.dirname(fpath)
@@ -92,7 +92,6 @@ setup(
             'parking_node = autonomous_parking.parking_node:main',
             'vision_node = autonomous_parking.vision_node:main',
             'decision_node = autonomous_parking.decision_node:main',
-            'cmd_vel_relay = autonomous_parking.cmd_vel_relay:main',
             'slot_detector = autonomous_parking.slot_detector_node:main',
         ],
     },

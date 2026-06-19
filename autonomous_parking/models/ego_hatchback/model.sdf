@@ -14,6 +14,10 @@
           <ixy>0</ixy><ixz>0</ixz><iyz>0</iyz>
         </inertia>
       </inertial>
+      <velocity_decay>
+        <linear>0.01</linear>
+        <angular>0.0625</angular>
+      </velocity_decay>
       <!-- width 1.4m: 바퀴(y=±0.85, inner edge y=±0.75)와 겹치지 않도록 좁힘.
            ODE가 wheel link와 chassis collision 겹침으로 joint 초기화 실패하는 것 방지. -->
       <collision name="chassis_collision">
@@ -49,7 +53,7 @@
       <collision name="c">
         <pose>0 0 0 1.5708 0 0</pose>
         <geometry><cylinder><radius>0.3</radius><length>0.2</length></cylinder></geometry>
-        <surface><friction><ode><mu>0.001</mu><mu2>0.001</mu2></ode></friction></surface>
+        <surface><friction><ode><mu>0.005</mu><mu2>0.005</mu2></ode></friction></surface>
       </collision>
       <visual name="v">
         <pose>0 0 0 1.5708 0 0</pose>
@@ -67,7 +71,7 @@
       <collision name="c">
         <pose>0 0 0 1.5708 0 0</pose>
         <geometry><cylinder><radius>0.3</radius><length>0.2</length></cylinder></geometry>
-        <surface><friction><ode><mu>0.001</mu><mu2>0.001</mu2></ode></friction></surface>
+        <surface><friction><ode><mu>0.005</mu><mu2>0.005</mu2></ode></friction></surface>
       </collision>
       <visual name="v">
         <pose>0 0 0 1.5708 0 0</pose>
@@ -508,7 +512,7 @@
       <wheel_diameter>0.6</wheel_diameter>
 
       <max_wheel_torque>500</max_wheel_torque>
-      <max_wheel_acceleration>5.0</max_wheel_acceleration>
+      <max_wheel_acceleration>4.5</max_wheel_acceleration>
 
       <command_topic>cmd_vel</command_topic>
 
