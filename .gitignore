@@ -29,6 +29,7 @@ datasets/
 .DS_Store
 
 CLAUDE.md
+.claude/
 .codex
 
 # Python 가상환경
